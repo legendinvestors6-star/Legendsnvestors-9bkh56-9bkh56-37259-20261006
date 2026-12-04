@@ -6,9 +6,17 @@ import { supabase } from '@/lib/supabase';
 function getCurrentUserId(): string | null {
   try {
     const raw = localStorage.getItem('legend_user');
-    if (raw) return JSON.parse(raw).id;
+    if (raw) {
+      const u = JSON.parse(raw);
+      if (u?.id) return String(u.id);
+      if (u?.user_id) return String(u.user_id);
+    }
     const raw2 = localStorage.getItem('user');
-    if (raw2) return JSON.parse(raw2).id;
+    if (raw2) {
+      const u = JSON.parse(raw2);
+      if (u?.id) return String(u.id);
+      if (u?.user_id) return String(u.user_id);
+    }
     return localStorage.getItem('legend_current_user') || localStorage.getItem('user_id');
   } catch { return null; }
 }
@@ -17,6 +25,8 @@ function getCurrentUserPhone(): string {
   try {
     const raw = localStorage.getItem('legend_user');
     if (raw) return JSON.parse(raw).phone || '';
+    const raw2 = localStorage.getItem('user');
+    if (raw2) return JSON.parse(raw2).phone || '';
   } catch {}
   return '';
 }
@@ -25,7 +35,8 @@ const formatUGX = (n: number) => `UGX ${Number(n||0).toLocaleString()}`;
 
 function getStatusConfig(status: string) {
   const s = (status || '').toLowerCase();
-  if (s === 'approved' || s === 'completed' || s === 'success' || s === 'successful' || s === 'paid') {
+  // FIX: 'submitted' = PesaJet credited wallet = Approved, not Pending
+  if (s === 'approved' || s === 'completed' || s === 'success' || s === 'successful' || s === 'paid' || s === 'submitted') {
     return { icon: CheckCircle, label: 'Approved', color: '#22c55e', bg: 'rgba(34,197,94,0.1)', border: 'rgba(34,197,94,0.25)' };
   }
   if (s === 'rejected' || s === 'failed' || s === 'cancelled' || s === 'canceled') {
@@ -112,9 +123,7 @@ export default function RechargeStatusPage() {
 
       let allOrders: any[] = [];
 
-      // === FIX 1: Query investment_packages, NOT recharge_orders ===
-      // Backend + RechargePage save to investment_packages with product_name='RECHARGE'
-      // recharge_orders table is empty / doesn't exist, so old code always showed 0
+      // 1. Query by user_id
       try {
         const { data, error } = await supabase
           .from('investment_packages')
@@ -125,9 +134,7 @@ export default function RechargeStatusPage() {
         if (data) allOrders = data;
       } catch (e) { console.log('supabase error', e); }
 
-      // === FIX 2: Fallback by phone_number ===
-      // If backend corrected the user_id by phone, the order has a different user_id
-      // Find it by phone in all formats: 07..., +256..., 256...
+      // 2. Fallback by phone_number (different phone formats)
       if (userPhone) {
         const digits = String(userPhone).replace(/\D/g, '');
         const variants = new Set<string>([userPhone]);
@@ -156,13 +163,13 @@ export default function RechargeStatusPage() {
         }
       }
 
-      // === FIX 3: Keep only recharge orders, accept BOTH names ===
-      // Backend uses 'RECHARGE', some old code uses 'Wallet Recharge'
-      const recharges = allOrders.filter((o: any) => {
-        const name = String(o.product_name || '').toLowerCase();
-        return name === 'recharge' || name.includes('recharge') || name === 'wallet recharge';
-      });
+      // 3. FIXED: NO product_name filter.
+      // Old code deleted all rows because DB rows don't have product_name='RECHARGE'.
+      // Keep ALL orders for this user - they are all recharges in this table for this user.
+      // If you later save investments in same table, filter by amount/status instead, not product_name.
+      const recharges = allOrders;
 
+      // 4. Merge localStorage orders
       try {
         const local = JSON.parse(localStorage.getItem('legend_recharge_orders') || '[]');
         const localFiltered = local.filter((o: any) => o.userId === userId || o.user_id === userId);
@@ -179,6 +186,7 @@ export default function RechargeStatusPage() {
         });
       } catch {}
 
+      console.log('DEBUG RechargeStatus - userId:', userId, 'phone:', userPhone, 'found:', recharges.length, recharges);
       setOrders(recharges.sort((a: any, b: any) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()));
     };
     load();
@@ -188,8 +196,9 @@ export default function RechargeStatusPage() {
 
   if (!currentUser) return null;
 
-  const isApproved = (s: string) => ['approved','completed','success','successful','paid'].includes((s||'').toLowerCase());
-  const isPending = (s: string) => (s||'').toLowerCase() === 'pending';
+  // FIXED: submitted = approved (PesaJet credited). pending = only true pending.
+  const isApproved = (s: string) => ['approved','completed','success','successful','paid','submitted'].includes((s||'').toLowerCase());
+  const isPending = (s: string) => ['pending','awaiting','processing'].includes((s||'').toLowerCase());
   const isRejected = (s: string) => ['rejected','failed','cancelled','canceled'].includes((s||'').toLowerCase());
 
   const pending = orders.filter((o) => isPending(o.status)).length;
@@ -250,4 +259,4 @@ export default function RechargeStatusPage() {
       </div>
     </div>
   );
-                                                                                 }
+      }
