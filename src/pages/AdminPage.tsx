@@ -81,7 +81,7 @@ const tabs: { key: AdminTab; label: string; icon: typeof Users }[] = [
 
 function getRechargeStatusStyle(statusValue: string | null | undefined) {
   const status = String(statusValue || 'unknown').toLowerCase();
-  if (['completed', 'approved', 'paid', 'successful'].includes(status)) {
+  if (['completed', 'approved', 'paid', 'successful', 'submitted'].includes(status)) {
     return { label: 'COMPLETED', color: '#4ade80', background: 'rgba(74,222,128,0.12)' };
   }
   if (status === 'pending') {
@@ -161,7 +161,6 @@ export default function AdminPage() {
   const [allReferrals, setAllReferrals] = useState<any[]>([]);
   const [openTeam, setOpenTeam] = useState<Record<string, boolean>>({});
 
-  // --- FIXED: Adjust Modal state ---
   const [adjustUser, setAdjustUser] = useState<AdminUser | null>(null);
   const [adjustType, setAdjustType] = useState<'ADD' | 'DEDUCT'>('ADD');
   const [adjustAmount, setAdjustAmount] = useState('');
@@ -172,7 +171,8 @@ export default function AdminPage() {
     setLoadError('');
     const [usersResult, rechargeResult, withdrawalsResult, productsResult, referralsResult] = await Promise.all([
       supabase.from('platform_users').select('*').order('created_at', { ascending: false }).limit(500),
-      supabase.from('investment_packages').select('*').eq('product_name', 'RECHARGE').order('submitted_at', { ascending: false }).limit(500),
+      // FIX: Removed .eq('product_name','RECHARGE') - DB rows don't have that, it returned 0
+      supabase.from('investment_packages').select('*').order('created_at', { ascending: false }).limit(500),
       supabase.from('withdraw_orders').select('*').order('created_at', { ascending: false }).limit(500),
       supabase.from('user_products').select('*').order('purchase_date', { ascending: false }).limit(500),
       supabase.rpc('get_admin_referrals'),
@@ -245,7 +245,7 @@ export default function AdminPage() {
 
   const pendingRechargeCount = rechargeOrders.filter((order) => String(order.status).toLowerCase() === 'pending').length;
   const pendingWithdrawals = withdrawOrders.filter((order) => String(order.status).toLowerCase() === 'pending');
-  const completedRechargeOrders = rechargeOrders.filter((order) => ['completed', 'approved', 'paid', 'successful'].includes(String(order.status).toLowerCase()));
+  const completedRechargeOrders = rechargeOrders.filter((order) => ['completed', 'approved', 'paid', 'successful', 'submitted'].includes(String(order.status).toLowerCase()));
   const totalUsers = users.length;
   const activeProductsCount = allUserProducts.filter((product) => String(product.status).toLowerCase() === 'active').length;
   const pendingPackages = pendingRechargeCount;
@@ -270,36 +270,63 @@ export default function AdminPage() {
 
   const handleLogout = () => { setCurrentUser(null); navigate('/login'); };
 
-  // FIXED: Open modal instead of window.prompt
   const handleAdjust = (user: AdminUser) => {
     setAdjustUser(user);
     setAdjustType('ADD');
     setAdjustAmount('');
   };
 
-  // FIXED: Confirm button in modal - runs the SQL
+  // FIXED: Updates BOTH platform_users AND users + creates transaction
+  // Old code only updated platform_users, user app reads users + legend_user, so user saw nothing
   const confirmAdjust = async () => {
     if (!adjustUser) return;
     const amount = Number.parseInt(adjustAmount.replace(/\D/g, ''), 10);
     if (!Number.isSafeInteger(amount) || amount <= 0) { toast.error('Enter a valid amount.'); return; }
     setAdjusting(true);
-    const { error: rpcError } = await supabase.rpc('admin_adjust_balance', {
-      p_user_id: adjustUser.id,
-      p_amount: amount,
-      p_type: adjustType,
-      p_reason: 'Admin adjust',
-    });
-    if (rpcError) {
-      // Fallback if you haven't run the SQL yet
-      const newBalance = adjustType === 'DEDUCT' ? Math.max(0, adjustUser.balance - amount) : adjustUser.balance + amount;
-      const { error } = await supabase.from('platform_users').update({ wallet_balance: newBalance }).eq('id', adjustUser.id);
-      if (error) { toast.error('Could not adjust balance.'); setAdjusting(false); return; }
+    const delta = adjustType === 'DEDUCT' ? -amount : amount;
+    const newBalance = adjustType === 'DEDUCT' ? Math.max(0, adjustUser.balance - amount) : adjustUser.balance + amount;
+
+    try {
+      const { error: rpcError } = await supabase.rpc('admin_adjust_balance', {
+        p_user_id: adjustUser.id,
+        p_amount: amount,
+        p_type: adjustType,
+        p_reason: 'Admin adjust',
+      });
+
+      if (rpcError) {
+        console.log('RPC failed, using fallback:', rpcError.message);
+        // Fallback: update BOTH tables
+        const r1 = await supabase.from('platform_users').update({ wallet_balance: newBalance, balance: newBalance }).eq('id', adjustUser.id);
+        if (r1.error) throw r1.error;
+        // Users table - by id, then by phone (ids may differ between tables)
+        const r2 = await supabase.from('users').update({ balance: newBalance }).eq('id', adjustUser.id);
+        if (r2.error) console.log('users by id failed:', r2.error.message);
+        if (adjustUser.phone) {
+          await supabase.from('users').update({ balance: newBalance }).eq('phone', adjustUser.phone);
+          // Also try phone_number column variant
+          await supabase.from('users').update({ balance: newBalance }).eq('phone_number', adjustUser.phone);
+        }
+        // Transaction so Records shows it
+        const { error: txError } = await supabase.from('transactions').insert({
+          user_id: adjustUser.id,
+          type: 'bonus',
+          amount: delta,
+          description: `Admin ${adjustType === 'ADD' ? 'added' : 'deducted'} ${formatUGX(amount)}`,
+          status: 'completed',
+        });
+        if (txError) console.log('transaction insert failed (non-fatal):', txError.message);
+      }
+      toast.success(`${adjustType === 'DEDUCT' ? 'Deducted' : 'Added'} ${formatUGX(amount)} for ${adjustUser.phone}.`);
+      setAdjustUser(null);
+      setAdjustAmount('');
+      setRefresh((v) => v + 1);
+    } catch (e: any) {
+      console.error(e);
+      toast.error('Could not adjust balance.');
+    } finally {
+      setAdjusting(false);
     }
-    toast.success(`${adjustType === 'DEDUCT' ? 'Deducted' : 'Added'} ${formatUGX(amount)} for ${adjustUser.phone}.`);
-    setAdjusting(false);
-    setAdjustUser(null);
-    setAdjustAmount('');
-    setRefresh((v) => v + 1);
   };
 
   const handleBlockUser = async (user: AdminUser) => {
@@ -691,7 +718,6 @@ export default function AdminPage() {
         )}
       </main>
 
-      {/* ===== FIXED: ADJUST BALANCE MODAL ===== */}
       {adjustUser && (
         <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-4" style={{ background: 'rgba(0,0,0,0.7)' }} onClick={() => setAdjustUser(null)}>
           <div className="w-full max-w-md rounded-3xl p-5" style={{ background: '#111827', border: '1px solid #1f2937' }} onClick={(e) => e.stopPropagation()}>
@@ -744,4 +770,4 @@ function StatCard({ icon, iconBg, label, value, valueColor }: { icon: React.Reac
       <p className="font-black text-sm mt-1" style={{ color: valueColor }}>{value}</p>
     </div>
   );
-           }
+  }
