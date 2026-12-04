@@ -24,16 +24,29 @@ function getCurrentUserId(): string | null {
     if (raw) {
       const user = JSON.parse(raw);
       if (user?.id) return String(user.id);
+      if (user?.user_id) return String(user.user_id);
     }
     return localStorage.getItem('legend_current_user') || localStorage.getItem('user_id');
   } catch { return null; }
+}
+
+function getCurrentUserPhone(): string {
+  try {
+    const raw = localStorage.getItem('legend_user');
+    if (raw) {
+      const u = JSON.parse(raw);
+      return u?.phone || u?.phone_number || u?.phoneNumber || '';
+    }
+  } catch {}
+  return '';
 }
 
 function normalizeStatus(value: unknown): string {
   return String(value || '').trim().toLowerCase();
 }
 function isSuccessfulStatus(status: string): boolean {
-  return ['completed', 'approved', 'success', 'successful', 'paid'].includes(status);
+  // FIX: 'submitted' = PesaJet credited wallet = success
+  return ['completed', 'approved', 'success', 'successful', 'paid', 'submitted'].includes(status);
 }
 function isFailedStatus(status: string): boolean {
   return ['rejected', 'failed', 'cancelled', 'canceled'].includes(status);
@@ -43,7 +56,7 @@ export default function RechargePage() {
   const navigate = useNavigate();
   const pollTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pollAttempts = useRef(0);
-  const activeOrder = useRef<{ id: string; userId: string } | null>(null);
+  const activeOrder = useRef<{ id: string; userId: string; reference: string } | null>(null);
   const [amount, setAmount] = useState('30000');
   const [phone, setPhone] = useState('');
   const [provider, setProvider] = useState<'mtn' | 'airtel'>('airtel');
@@ -72,7 +85,7 @@ export default function RechargePage() {
     } catch {}
   }, []);
 
-  const pollOrderStatus = useCallback(async (id: string, userId: string) => {
+  const pollOrderStatus = useCallback(async (id: string, userId: string, reference: string) => {
     pollAttempts.current += 1;
     if (pollAttempts.current > MAX_POLL_ATTEMPTS) {
       setStatus('timeout');
@@ -80,15 +93,24 @@ export default function RechargePage() {
       return;
     }
     try {
-      // FIX: No product_name filter - backend saves 'Wallet Recharge', not 'RECHARGE'
-      const { data: order, error } = await supabase
-        .from('investment_packages')
-        .select('status')
-        .eq('id', id)
-        .eq('user_id', userId)
-        .maybeSingle();
-      if (!error) {
+      // FIX 1: Do NOT filter by user_id - backend may save with different user_id / reference
+      // Try by id first, then by reference, then by id as reference
+      let order: any = null;
+      const byId = await supabase.from('investment_packages').select('status, id').eq('id', id).maybeSingle();
+      if (byId.data) order = byId.data;
+      else if (reference && reference !== id) {
+        const byRef = await supabase.from('investment_packages').select('status, id').eq('id', reference).maybeSingle();
+        if (byRef.data) order = byRef.data;
+      }
+      // Fallback: search by reference column if your table has it
+      if (!order) {
+        const byRefCol = await supabase.from('investment_packages').select('status, id').eq('reference', reference).maybeSingle().catch(() => ({ data: null }));
+        if ((byRefCol as any)?.data) order = (byRefCol as any).data;
+      }
+
+      if (order) {
         const orderStatus = normalizeStatus(order?.status);
+        console.log('POLL - id:', id, 'status:', orderStatus);
         if (isSuccessfulStatus(orderStatus)) {
           stopPolling(); await refreshBalance(userId);
           setStatus('success'); toast.success('Payment confirmed.'); return;
@@ -98,7 +120,7 @@ export default function RechargePage() {
         }
       }
     } catch (e) { console.error(e); }
-    pollTimer.current = setTimeout(() => { void pollOrderStatus(id, userId); }, POLL_INTERVAL_MS);
+    pollTimer.current = setTimeout(() => { void pollOrderStatus(id, userId, reference); }, POLL_INTERVAL_MS);
   }, [refreshBalance, stopPolling]);
 
   useEffect(() => {
@@ -108,6 +130,7 @@ export default function RechargePage() {
         const user = JSON.parse(raw);
         setCurrentBalance(Number(user.balance) || 0);
         if (user.phone) setPhone(String(user.phone));
+        else if (user.phone_number) setPhone(String(user.phone_number));
       }
     } catch {}
     return () => stopPolling();
@@ -126,12 +149,27 @@ export default function RechargePage() {
     const userId = getCurrentUserId();
     if (!userId) { navigate('/login'); return; }
 
-    // FIX: REMOVED Supabase Auth check - your app uses custom login (legend_user)
     stopPolling(); pollAttempts.current = 0;
     const newOrderId = generateReference();
-    activeOrder.current = { id: newOrderId, userId };
+    activeOrder.current = { id: newOrderId, userId, reference: newOrderId };
     setOrderId(newOrderId);
     setStatus('loading');
+
+    // FIX 2: Save local copy IMMEDIATELY - so Status/Records show it even if backend user_id differs
+    try {
+      const local = JSON.parse(localStorage.getItem('legend_recharge_orders') || '[]');
+      local.unshift({
+        id: newOrderId,
+        userId, user_id: userId,
+        amount: rechargeAmount,
+        status: 'pending',
+        paymentMethod: provider, payment_method: provider,
+        phoneNumber: cleanPhone, phone_number: cleanPhone,
+        createdAt: new Date().toISOString(), created_at: new Date().toISOString(),
+        loginPhone: getCurrentUserPhone(),
+      });
+      localStorage.setItem('legend_recharge_orders', JSON.stringify(local.slice(0, 50)));
+    } catch {}
 
     try {
       const response = await fetch('/api/pesajet/create-payment', {
@@ -143,17 +181,22 @@ export default function RechargePage() {
       if (!response.ok || result?.success !== true) {
         if (result?.reference === newOrderId || result?.order_id === newOrderId) {
           setStatus('verifying'); toast.info('Checking order status before retrying.');
-          void pollOrderStatus(newOrderId, userId); return;
+          void pollOrderStatus(newOrderId, userId, newOrderId); return;
         }
         throw new Error(result?.error || result?.message || `Payment request failed (${response.status}).`);
       }
-      // Use backend's returned order_id if it differs
       const finalId = result.order_id || newOrderId;
-      activeOrder.current = { id: finalId, userId };
+      activeOrder.current = { id: finalId, userId, reference: newOrderId };
       setOrderId(finalId);
+      // Update local copy with backend's real id
+      try {
+        const local = JSON.parse(localStorage.getItem('legend_recharge_orders') || '[]');
+        const idx = local.findIndex((o: any) => o.id === newOrderId);
+        if (idx >= 0) { local[idx].backendId = finalId; local[idx].id = finalId; localStorage.setItem('legend_recharge_orders', JSON.stringify(local)); }
+      } catch {}
       setStatus('verifying');
       toast.success('Payment request accepted. Check your phone for the PIN prompt.');
-      void pollOrderStatus(finalId, userId);
+      void pollOrderStatus(finalId, userId, newOrderId);
     } catch (error) {
       console.error(error); setStatus('failed');
       toast.error(error instanceof Error ? error.message : 'Could not start payment.');
@@ -199,7 +242,7 @@ export default function RechargePage() {
             {orderId && <p className="text-gray-600 text-[10px] mt-3 break-all">Reference: {orderId}</p>}
             <Link to="/recharge-status" className="mt-5 inline-block w-full py-3 rounded-xl font-bold text-black text-sm text-center" style={{ background: '#c9a84c' }}>View Status</Link>
             {status === 'timeout' && orderId && activeOrder.current && (
-              <button type="button" onClick={() => { pollAttempts.current = 0; setStatus('verifying'); void pollOrderStatus(activeOrder.current!.id, activeOrder.current!.userId); }} className="mt-3 w-full py-3 rounded-xl font-bold text-white text-sm" style={{ background: '#1f1f1f' }}>Check Again</button>
+              <button type="button" onClick={() => { pollAttempts.current = 0; setStatus('verifying'); void pollOrderStatus(activeOrder.current!.id, activeOrder.current!.userId, activeOrder.current!.reference); }} className="mt-3 w-full py-3 rounded-xl font-bold text-white text-sm" style={{ background: '#1f1f1f' }}>Check Again</button>
             )}
             <button type="button" onClick={resetRecharge} className="mt-3 w-full py-3 rounded-xl font-bold text-white text-sm" style={{ background: '#1f1f1f' }}>Back</button>
           </div>
@@ -241,4 +284,4 @@ export default function RechargePage() {
       <div className="h-8" />
     </div>
   );
-        }
+                                          }
