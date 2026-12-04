@@ -23,10 +23,10 @@ export default function RecordsPage() {
   const [dateFrom, setDateFrom] = useState('');
   const [dateTo, setDateTo] = useState('');
   const [showFilters, setShowFilters] = useState(false);
+  const [debug, setDebug] = useState<any>(null);
 
   useEffect(() => {
     const load = async () => {
-      // FIX 1: Use SAME login as Recharge Status - legend_user FIRST
       let userId: string | null = null;
       let phone = '';
       try {
@@ -62,58 +62,73 @@ export default function RecordsPage() {
 
       const myPhoneNorm = normalizeUG(phone);
 
-      // FIX 2: Recharges live in investment_packages, NOT recharge_orders
-      // recharge_orders table is empty - that's why new user saw 0
-      const [txRes, rechargeRes, withdrawRes] = await Promise.all([
-        supabase.from('transactions').select('*').eq('user_id', userId).order('created_at', { ascending: false }),
-        supabase.from('investment_packages').select('*').eq('user_id', userId).order('created_at', { ascending: false }),
-        supabase.from('withdraw_orders').select('*').eq('user_id', userId).order('created_at', { ascending: false }),
-      ]);
+      // 1. DB - by user_id - run separately so one failing table doesn't kill all
+      const txRes = await supabase.from('transactions').select('*').eq('user_id', userId).order('created_at', { ascending: false });
+      const rechargeRes = await supabase.from('investment_packages').select('*').eq('user_id', userId).order('created_at', { ascending: false });
+      const withdrawRes = await supabase.from('withdraw_orders').select('*').eq('user_id', userId).order('created_at', { ascending: false });
 
-      let recharges = rechargeRes.data || [];
+      let recharges: any[] = rechargeRes.data || [];
 
-      // FIX 3: Fallback by phone - handles +256 vs 075 vs 074, and 075-login / 074-pay
+      // 2. DB - by normalized phone
       if (myPhoneNorm) {
         const { data } = await supabase.from('investment_packages').select('*').order('created_at', { ascending: false }).limit(100);
-        const byPhone = (data || []).filter((r: any) => normalizeUG(r.phone_number || r.phoneNumber || '') === myPhoneNorm);
-        const ids = new Set(recharges.map((r: any) => r.id));
-        byPhone.forEach((r: any) => { if (!ids.has(r.id)) recharges.push(r); });
+        const ids = new Set(recharges.map((r: any) => String(r.id)));
+        (data || []).forEach((r: any) => {
+          if (!ids.has(String(r.id)) && normalizeUG(r.phone_number || r.phoneNumber || '') === myPhoneNorm) {
+            recharges.push(r);
+            ids.add(String(r.id));
+          }
+        });
       }
 
-      console.log('DEBUG Records - userId:', userId, 'phone:', phone, 'norm:', myPhoneNorm, 'recharges found:', recharges.length);
+      // 3. FIX - THIS WAS MISSING: Merge localStorage, same as Recharge Status
+      // This is why Status showed but Records showed 0
+      try {
+        const local = JSON.parse(localStorage.getItem('legend_recharge_orders') || '[]');
+        const ids = new Set(recharges.map((r: any) => String(r.id)));
+        const backendIds = new Set(recharges.map((r: any) => String((r as any).backendId || '')));
+        local.forEach((o: any) => {
+          const matchesUser = String(o.userId || o.user_id || '') === String(userId);
+          const matchesLoginPhone = myPhoneNorm && normalizeUG(o.loginPhone || '') === myPhoneNorm;
+          const matchesPayPhone = myPhoneNorm && normalizeUG(o.phoneNumber || o.phone_number || '') === myPhoneNorm;
+          if (!matchesUser && !matchesLoginPhone && !matchesPayPhone) return;
+          if (ids.has(String(o.id)) || backendIds.has(String(o.id))) return;
+          recharges.push({
+            id: o.id,
+            amount: o.amount,
+            status: o.status || 'pending',
+            payment_method: o.paymentMethod || o.payment_method,
+            phone_number: o.phoneNumber || o.phone_number,
+            created_at: o.createdAt || o.created_at,
+          });
+        });
+      } catch {}
+
+      console.log('DEBUG Records - userId:', userId, 'phone:', phone, 'norm:', myPhoneNorm, 'recharges found:', recharges.length, 'DB by user_id:', rechargeRes.data?.length, 'DB error:', rechargeRes.error?.message, recharges);
+      setDebug({ userId, phone, norm: myPhoneNorm, dbByUser: rechargeRes.data?.length || 0, total: recharges.length, dbError: rechargeRes.error?.message || null });
 
       const txs = txRes.data || [];
       const withdraws = withdrawRes.data || [];
 
       const merged = [
         ...txs.map((t: any) => ({
-          id: t.id,
-          type: t.type,
-          amount: Number(t.amount),
-          description: t.description || t.type,
-          status: t.status || 'completed',
-          createdAt: t.created_at,
+          id: t.id, type: t.type, amount: Number(t.amount),
+          description: t.description || t.type, status: t.status || 'completed', createdAt: t.created_at,
         })),
         ...recharges.map((r: any) => {
           const s = (r.status || '').toLowerCase();
           const isApproved = ['approved','completed','success','successful','paid','submitted'].includes(s);
           const isRejected = ['rejected','failed','cancelled','canceled'].includes(s);
           return {
-            id: `recharge-${r.id}`,
-            type: 'recharge',
-            amount: Number(r.amount),
+            id: `recharge-${r.id}`, type: 'recharge', amount: Number(r.amount),
             description: `Recharge via ${r.payment_method || r.paymentMethod || 'MTN'} - ${r.status}`,
             status: isApproved ? 'completed' : isRejected ? 'rejected' : 'pending',
             createdAt: r.created_at,
           };
         }),
         ...withdraws.map((w: any) => ({
-          id: `withdraw-${w.id}`,
-          type: 'withdraw',
-          amount: -Math.abs(Number(w.amount)),
-          description: `Withdraw to ${w.bank || 'account'} - ${w.status}`,
-          status: w.status,
-          createdAt: w.created_at,
+          id: `withdraw-${w.id}`, type: 'withdraw', amount: -Math.abs(Number(w.amount)),
+          description: `Withdraw to ${w.bank || 'account'} - ${w.status}`, status: w.status, createdAt: w.created_at,
         }))
       ].sort((a,b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
 
@@ -155,9 +170,6 @@ export default function RecordsPage() {
     return '#60a5fa';
   };
 
-  const totalIn = filtered.filter(t => t.amount > 0).reduce((s, t) => s + t.amount, 0);
-  const totalOut = filtered.filter(t => t.amount < 0).reduce((s, t) => s + Math.abs(t.amount), 0);
-
   return (
     <div className="app-container min-h-screen" style={{ background: '#0a0a0a' }}>
       <div className="flex items-center gap-3 p-4" style={{ background: '#111111', borderBottom: '1px solid #2a2a2a' }}>
@@ -180,7 +192,10 @@ export default function RecordsPage() {
       )}
       <div className="px-4 mt-3 space-y-2 pb-6">
         {filtered.length === 0 ? (
-          <div className="rounded-2xl p-10 text-center mt-4" style={{ background: '#151515' }}><p className="text-gray-600 text-sm">No records found</p></div>
+          <div className="rounded-2xl p-10 text-center mt-4" style={{ background: '#151515' }}>
+            <p className="text-gray-600 text-sm">No records found</p>
+            {debug && <p className="text-gray-700 text-[10px] mt-2">DB by user: {debug.dbByUser} | Total: {debug.total} | Phone: {debug.phone} | Norm: {debug.norm} {debug.dbError ? `| Error: ${debug.dbError}` : ''}</p>}
+          </div>
         ) : (
           filtered.map(tx => (
             <div key={tx.id} className="rounded-2xl px-4 py-3.5" style={{ background: '#151515', border: '1px solid #2a2a2a' }}>
@@ -194,4 +209,4 @@ export default function RecordsPage() {
       </div>
     </div>
   );
-            }
+                }
