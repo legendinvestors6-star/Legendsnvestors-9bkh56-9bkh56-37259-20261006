@@ -6,6 +6,14 @@ import { supabase } from '@/lib/supabase';
 type Tab = 'all' | 'recharge' | 'withdraw' | 'income' | 'bonus' | 'referral';
 const formatUGX = (n: number) => `UGX ${Number(n||0).toLocaleString()}`;
 
+function normalizeUG(p: string): string {
+  let s = String(p || '').replace(/\D/g, '');
+  if (s.startsWith('256')) s = s.slice(3);
+  if (s.startsWith('254')) s = s.slice(3);
+  if (s.startsWith('0')) s = s.slice(1);
+  return s;
+}
+
 export default function RecordsPage() {
   const navigate = useNavigate();
   const [currentUser, setCurrentUser] = useState<any>(null);
@@ -18,43 +26,63 @@ export default function RecordsPage() {
 
   useEffect(() => {
     const load = async () => {
-      // 1. FIX: Get user from your custom storage, NOT supabase.auth
-      let userId = null;
-      let phone = localStorage.getItem('phone');
-      
-      // Try supabase auth first, then fallback to your custom login
-      const { data: { user } } = await supabase.auth.getUser();
-      if (user) {
-        userId = user.id;
-        const { data: profile } = await supabase.from('profiles').select('*').eq('id', user.id).single();
-        if (profile) {
-          setCurrentUser(profile);
-        } else {
-          // fallback if you use 'users' table not 'profiles'
-          const { data: u } = await supabase.from('users').select('*').eq('id', user.id).single();
+      // FIX 1: Use SAME login as Recharge Status - legend_user FIRST
+      let userId: string | null = null;
+      let phone = '';
+      try {
+        const raw = localStorage.getItem('legend_user');
+        if (raw) {
+          const u = JSON.parse(raw);
+          userId = String(u.id || u.user_id || '');
+          phone = u.phone || u.phone_number || u.phoneNumber || '';
           setCurrentUser(u);
         }
-      } else if (phone) {
-        // YOUR CUSTOM LOGIN - this is your case for Milly 0756406186
-        const { data: customUser } = await supabase.from('users').select('*').eq('phone', phone).single();
-        if (!customUser) { navigate('/login'); return; }
-        setCurrentUser(customUser);
-        userId = customUser.id;
-      } else {
-        navigate('/login'); return;
+      } catch {}
+      if (!userId) {
+        phone = localStorage.getItem('phone') || '';
+        const { data: { user } } = await supabase.auth.getUser();
+        if (user) {
+          userId = user.id;
+          const { data: profile } = await supabase.from('profiles').select('*').eq('id', user.id).single();
+          if (profile) setCurrentUser(profile);
+          else {
+            const { data: u } = await supabase.from('users').select('*').eq('id', user.id).single();
+            setCurrentUser(u);
+          }
+        } else if (phone) {
+          const { data: customUser } = await supabase.from('users').select('*').eq('phone', phone).single();
+          if (!customUser) { navigate('/login'); return; }
+          setCurrentUser(customUser);
+          userId = customUser.id;
+        } else {
+          navigate('/login'); return;
+        }
       }
-
       if (!userId) { setLoading(false); return; }
 
-      // 2. Fetch all 3 tables with supabase
+      const myPhoneNorm = normalizeUG(phone);
+
+      // FIX 2: Recharges live in investment_packages, NOT recharge_orders
+      // recharge_orders table is empty - that's why new user saw 0
       const [txRes, rechargeRes, withdrawRes] = await Promise.all([
         supabase.from('transactions').select('*').eq('user_id', userId).order('created_at', { ascending: false }),
-        supabase.from('recharge_orders').select('*').eq('user_id', userId).order('created_at', { ascending: false }),
+        supabase.from('investment_packages').select('*').eq('user_id', userId).order('created_at', { ascending: false }),
         supabase.from('withdraw_orders').select('*').eq('user_id', userId).order('created_at', { ascending: false }),
       ]);
 
+      let recharges = rechargeRes.data || [];
+
+      // FIX 3: Fallback by phone - handles +256 vs 075 vs 074, and 075-login / 074-pay
+      if (myPhoneNorm) {
+        const { data } = await supabase.from('investment_packages').select('*').order('created_at', { ascending: false }).limit(100);
+        const byPhone = (data || []).filter((r: any) => normalizeUG(r.phone_number || r.phoneNumber || '') === myPhoneNorm);
+        const ids = new Set(recharges.map((r: any) => r.id));
+        byPhone.forEach((r: any) => { if (!ids.has(r.id)) recharges.push(r); });
+      }
+
+      console.log('DEBUG Records - userId:', userId, 'phone:', phone, 'norm:', myPhoneNorm, 'recharges found:', recharges.length);
+
       const txs = txRes.data || [];
-      const recharges = rechargeRes.data || [];
       const withdraws = withdrawRes.data || [];
 
       const merged = [
@@ -66,14 +94,19 @@ export default function RecordsPage() {
           status: t.status || 'completed',
           createdAt: t.created_at,
         })),
-        ...recharges.map((r: any) => ({
-          id: `recharge-${r.id}`,
-          type: 'recharge',
-          amount: r.status === 'completed' ? Number(r.amount) : 0,
-          description: `Recharge via ${r.payment_method || 'MTN'} - ${r.status}`,
-          status: r.status,
-          createdAt: r.created_at,
-        })),
+        ...recharges.map((r: any) => {
+          const s = (r.status || '').toLowerCase();
+          const isApproved = ['approved','completed','success','successful','paid','submitted'].includes(s);
+          const isRejected = ['rejected','failed','cancelled','canceled'].includes(s);
+          return {
+            id: `recharge-${r.id}`,
+            type: 'recharge',
+            amount: Number(r.amount),
+            description: `Recharge via ${r.payment_method || r.paymentMethod || 'MTN'} - ${r.status}`,
+            status: isApproved ? 'completed' : isRejected ? 'rejected' : 'pending',
+            createdAt: r.created_at,
+          };
+        }),
         ...withdraws.map((w: any) => ({
           id: `withdraw-${w.id}`,
           type: 'withdraw',
@@ -103,7 +136,7 @@ export default function RecordsPage() {
   ];
 
   let filtered = transactions;
-  if (tab === 'recharge') filtered = filtered.filter(t => t.type === 'recharge' && t.amount >= 0);
+  if (tab === 'recharge') filtered = filtered.filter(t => t.type === 'recharge');
   else if (tab === 'withdraw') filtered = filtered.filter(t => t.type === 'withdraw');
   else if (tab === 'income') filtered = filtered.filter(t => t.type === 'income' || t.type === 'checkin');
   else if (tab === 'bonus') filtered = filtered.filter(t => t.type === 'bonus');
@@ -132,7 +165,6 @@ export default function RecordsPage() {
         <h1 className="text-white font-bold text-lg flex-1">Records</h1>
         <button onClick={() => setShowFilters(!showFilters)} className="w-8 h-8 rounded-xl flex items-center justify-center" style={{ background: showFilters ? '#c9a84c' : '#1e1e1e' }}><Filter size={14} className={showFilters ? 'text-black' : 'text-gray-400'} /></button>
       </div>
-      {/* rest of your JSX same */}
       <div className="flex gap-2 px-4 py-3 overflow-x-auto" style={{ borderBottom: '1px solid #1a1a1a' }}>
         {tabs.map(t => (
           <button key={t.key} onClick={() => setTab(t.key)} className="flex-shrink-0 px-3 py-2 rounded-xl text-xs font-semibold" style={tab === t.key ? { background: 'linear-gradient(135deg, #c9a84c, #f0c040)', color: '#000' } : { background: '#1a1a1a', color: '#666', border: '1px solid #222' }}>{t.label}</button>
@@ -154,7 +186,7 @@ export default function RecordsPage() {
             <div key={tx.id} className="rounded-2xl px-4 py-3.5" style={{ background: '#151515', border: '1px solid #2a2a2a' }}>
               <div className="flex justify-between items-start">
                 <div><p className="text-gray-300 text-sm">{tx.description}</p><p className="text-gray-600 text-xs mt-0.5">{new Date(tx.createdAt).toLocaleString()}</p></div>
-                <div className="text-right ml-2"><p className="font-bold text-sm" style={{ color: getAmountColor(tx.type, tx.amount) }}>{tx.amount >= 0 ? '+' : ''}{formatUGX(tx.amount)}</p><span className="text-[10px] px-2 py-0.5 rounded-full" style={{ background: tx.status === 'completed' ? 'rgba(201,168,76,0.1)' : 'rgba(251,191,36,0.1)', color: tx.status === 'completed' ? '#c9a84c' : '#fbbf24' }}>{tx.status}</span></div>
+                <div className="text-right ml-2"><p className="font-bold text-sm" style={{ color: getAmountColor(tx.type, tx.amount) }}>{tx.amount >= 0 ? '+' : ''}{formatUGX(tx.amount)}</p><span className="text-[10px] px-2 py-0.5 rounded-full" style={{ background: tx.status === 'completed' ? 'rgba(201,168,76,0.1)' : tx.status === 'rejected' ? 'rgba(239,68,68,0.1)' : 'rgba(251,191,36,0.1)', color: tx.status === 'completed' ? '#c9a84c' : tx.status === 'rejected' ? '#ef4444' : '#fbbf24' }}>{tx.status}</span></div>
               </div>
             </div>
           ))
@@ -162,4 +194,4 @@ export default function RecordsPage() {
       </div>
     </div>
   );
-}
+            }
