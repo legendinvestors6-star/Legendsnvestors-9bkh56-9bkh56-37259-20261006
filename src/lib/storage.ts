@@ -360,7 +360,7 @@ export async function loginUser(phone: string, password: string): Promise<{ succ
         id: String(data.id),
         phone: data.phone,
         password: data.password,
-        balance: Number(data.wallet_balance ?? data.balance || 0),
+        balance: Number(data.wallet_balance ?? data.balance ?? 0),
         cumulativeIncome: Number(data.cumulative_income || 0),
         level: data.level || 1,
         referralCode: data.referral_code || 'N/A',
