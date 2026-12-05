@@ -222,20 +222,17 @@ export function formatUGX(amount: number): string {
 
 // ===== FIXED: HELPER - Find real UUID by phone =====
 async function findRealUserId(userId: string, phone?: string): Promise<{ id: string; balance: number; phone: string } | null> {
-  // Try platform_users by id
   if (userId) {
     const p1 = await supabase.from('platform_users').select('id, wallet_balance, balance, phone').eq('id', userId).maybeSingle();
     if (p1.data) return { id: String(p1.data.id), balance: Number(p1.data.wallet_balance ?? p1.data.balance ?? 0), phone: String(p1.data.phone || phone || '') };
     const p2 = await supabase.from('users').select('id, balance, phone').eq('id', userId).maybeSingle();
     if (p2.data) return { id: String(p2.data.id), balance: Number(p2.data.balance || 0), phone: String((p2.data as any).phone || phone || '') };
   }
-  // Try by phone - fixes random-id vs UUID mismatch
   if (phone) {
     const p3 = await supabase.from('platform_users').select('id, wallet_balance, balance, phone').eq('phone', phone).maybeSingle();
     if (p3.data) return { id: String(p3.data.id), balance: Number(p3.data.wallet_balance ?? p3.data.balance ?? 0), phone: String(p3.data.phone || phone) };
     const p4 = await supabase.from('users').select('id, balance, phone').eq('phone', phone).maybeSingle();
     if (p4.data) return { id: String(p4.data.id), balance: Number(p4.data.balance || 0), phone: String((p4.data as any).phone || phone) };
-    // Try phone_number column variant
     const p5 = await supabase.from('users').select('id, balance, phone_number').eq('phone_number', phone).maybeSingle();
     if (p5.data) return { id: String(p5.data.id), balance: Number(p5.data.balance || 0), phone: String((p5.data as any).phone_number || phone) };
   }
@@ -288,7 +285,6 @@ export function registerUser(phone: string, password: string, referralCode?: str
     status: 'completed',
     description: `Registration bonus - ${formatUGX(REGISTRATION_BONUS)}`,
   } as any);
-  // FIXED: Don't send random id to Supabase - let DB generate UUID, then fix local id
   void (async () => {
     const { data, error } = await supabase.from('users').insert({
       phone: newUser.phone,
@@ -300,7 +296,6 @@ export function registerUser(phone: string, password: string, referralCode?: str
     }).select('id').maybeSingle();
     if (error) {
       console.error('User registration insert failed:', error);
-      // Fallback: try platform_users
       const { data: d2, error: e2 } = await supabase.from('platform_users').insert({
         phone: newUser.phone,
         password: newUser.password,
@@ -317,13 +312,11 @@ export function registerUser(phone: string, password: string, referralCode?: str
       return;
     }
     if (data?.id) {
-      // FIX: Update local id to real UUID so Buy / Balance / Withdraw work
       const fixed = { ...newUser, id: String(data.id) };
       setCurrentUser(fixed);
       const all = getUsers();
       const idx = all.findIndex(u => u.phone === phone);
       if (idx >= 0) { all[idx] = fixed as any; saveUsers(all); }
-      // Also create in platform_users with same UUID so Admin sees user
       await supabase.from('platform_users').upsert({
         id: data.id,
         phone: newUser.phone,
@@ -346,7 +339,6 @@ export function registerUser(phone: string, password: string, referralCode?: str
 export async function loginUser(phone: string, password: string): Promise<{ success: boolean; message: string; user?: User }> {
   initAdmin();
   try {
-    // FIXED: Try platform_users FIRST, then users
     let data: any = null;
     const p1 = await supabase.from('platform_users').select('*').eq('phone', phone).maybeSingle();
     if (p1.data && (p1.data as any).password === password) data = p1.data;
@@ -498,7 +490,6 @@ export function createWithdrawOrder(userId: string, amount: number): { success: 
   }).then(({ error }) => {
     if (error) console.error('Withdrawal insert failed:', error);
   });
-  // FIXED: Update BOTH tables
   void supabase.from('platform_users').update({ wallet_balance: newBalance, balance: newBalance }).eq('id', userId);
   void supabase.from('users').update({ balance: newBalance }).eq('id', userId);
   if ((user as any).phone) {
@@ -546,16 +537,15 @@ export function rejectWithdrawOrder(orderId: string): boolean {
   return true;
 }
 
-// ===== FIXED: getUserProducts - local fallback, use getUserProductsAsync for Supabase =====
+// ===== FIXED: getUserProducts - NO auto-credit, prevents double-pay =====
 export function getUserProducts(userId?: string): UserProduct[] {
-  if (userId) creditDailyIncome(userId);
+  // DO NOT call creditDailyIncome here - HomePage now calls claim_daily_income RPC in DB
   return safeParse<UserProduct[]>(localStorage.getItem(KEYS.USER_PRODUCTS), []).filter(product => !userId || (product as any).userId === userId);
 }
 
 // ===== NEW: Get products from Supabase by id OR phone =====
 export async function getUserProductsAsync(userId: string, phone?: string): Promise<UserProduct[]> {
   try {
-    // Try by id first
     const r1 = await supabase.from('user_products').select('*').eq('user_id', userId).order('purchase_date', { ascending: false });
     if (r1.data && r1.data.length > 0) {
       return r1.data.map((p: any) => ({
@@ -574,7 +564,6 @@ export async function getUserProductsAsync(userId: string, phone?: string): Prom
         daysPaid: 0,
       } as any));
     }
-    // Try by phone -> real uuid
     if (phone) {
       const found = await findRealUserId('', phone);
       if (found && String(found.id) !== String(userId)) {
@@ -598,7 +587,6 @@ export async function getUserProductsAsync(userId: string, phone?: string): Prom
         }
       }
     }
-    // Fallback to local
     return getUserProducts(userId);
   } catch (e) {
     console.error('getUserProductsAsync failed:', e);
@@ -610,71 +598,10 @@ export function saveUserProducts(products: UserProduct[]): void {
   localStorage.setItem(KEYS.USER_PRODUCTS, JSON.stringify(products));
 }
 
+// ===== FIXED: Deprecated - DB now pays via claim_daily_income RPC =====
 export function creditDailyIncome(userId: string): { credited: number } {
-  try {
-    const user = getUsers().find(entry => entry.id === userId) || getCurrentUser();
-    if (!user || user.id !== userId) return { credited: 0 };
-    const allProducts = safeParse<any[]>(localStorage.getItem(KEYS.USER_PRODUCTS), []);
-    const products = allProducts.filter(product => product.userId === userId && product.status === 'active');
-    if (!products.length) return { credited: 0 };
-    const now = Date.now();
-    let totalToCredit = 0;
-    let productsUpdated = false;
-    for (const product of products) {
-      const purchaseTime = new Date(product.purchasedAt || product.purchaseDate || product.createdAt).getTime();
-      const lastCreditTime = product.lastIncomeAt ? new Date(product.lastIncomeAt).getTime() : purchaseTime;
-      const endTime = new Date(product.endDate || purchaseTime + (product.term || 30) * 24 * 60 * 60 * 1000).getTime();
-      if (now > endTime) {
-        product.status = 'expired';
-        productsUpdated = true;
-        continue;
-      }
-      const daysMissed = Math.floor((now - lastCreditTime) / (24 * 60 * 60 * 1000));
-      if (daysMissed <= 0) continue;
-      let incomeForProduct = 0;
-      for (let day = 1; day <= daysMissed; day++) {
-        const creditTime = lastCreditTime + day * 24 * 60 * 60 * 1000;
-        if (creditTime <= now && creditTime <= endTime) {
-          incomeForProduct += Number(product.dailyIncome || 0);
-          product.daysPaid = (product.daysPaid || 0) + 1;
-          product.totalEarned = (product.totalEarned || 0) + Number(product.dailyIncome || 0);
-        }
-      }
-      if (incomeForProduct > 0) {
-        totalToCredit += incomeForProduct;
-        product.lastIncomeAt = new Date(lastCreditTime + daysMissed * 24 * 60 * 60 * 1000).toISOString();
-        product.nextIncomeAt = new Date(new Date(product.lastIncomeAt).getTime() + 24 * 60 * 60 * 1000).toISOString();
-        productsUpdated = true;
-      }
-    }
-    if (productsUpdated) {
-      const otherUsersProducts = allProducts.filter(product => product.userId !== userId);
-      localStorage.setItem(KEYS.USER_PRODUCTS, JSON.stringify([...products, ...otherUsersProducts]));
-    }
-    if (totalToCredit <= 0) return { credited: 0 };
-    const newBalance = Number(user.balance || 0) + totalToCredit;
-    updateUser(userId, {
-      balance: newBalance,
-      cumulativeIncome: Number(user.cumulativeIncome || 0) + totalToCredit,
-    } as any);
-    // FIXED: Update both tables
-    void supabase.from('users').update({ balance: newBalance }).eq('id', userId);
-    void supabase.from('platform_users').update({ wallet_balance: newBalance, balance: newBalance }).eq('id', userId);
-    if ((user as any).phone) {
-      void supabase.from('platform_users').update({ wallet_balance: newBalance, balance: newBalance }).eq('phone', (user as any).phone);
-    }
-    addTransaction({
-      userId,
-      type: 'daily-income',
-      amount: totalToCredit,
-      status: 'completed',
-      description: `Daily income - ${products.length} products`,
-    } as any);
-    return { credited: totalToCredit };
-  } catch (error) {
-    console.error('Daily income processing failed:', error);
-    return { credited: 0 };
-  }
+  console.warn('creditDailyIncome is deprecated, use supabase.rpc claim_daily_income - prevents double-pay');
+  return { credited: 0 };
 }
 
 export function getNextPayoutMs(userId?: string): number {
@@ -691,38 +618,10 @@ export function getNextPayoutMs(userId?: string): number {
   return nextMs === Infinity ? 0 : nextMs;
 }
 
+// ===== FIXED: Deprecated - DB now pays via claim_checkin RPC =====
 export function performCheckIn(userId: string): { success: boolean; reward?: number; message?: string } {
-  try {
-    const user = getUsers().find(entry => entry.id === userId) || getCurrentUser();
-    if (!user) return { success: false, message: 'User not found' };
-    const today = new Date().toDateString();
-    if ((user as any).lastCheckIn === today) {
-      return { success: false, message: 'Already checked in today' };
-    }
-    const reward = CHECKIN_REWARD || 300;
-    const newBalance = Number(user.balance || 0) + reward;
-    updateUser(userId, {
-      balance: newBalance,
-      cumulativeIncome: Number(user.cumulativeIncome || 0) + reward,
-      lastCheckIn: today,
-      checkInDays: ((user as any).checkInDays || 0) + 1,
-    } as any);
-    void supabase.from('users').update({ balance: newBalance }).eq('id', userId);
-    void supabase.from('platform_users').update({ wallet_balance: newBalance, balance: newBalance }).eq('id', userId);
-    if ((user as any).phone) {
-      void supabase.from('platform_users').update({ wallet_balance: newBalance, balance: newBalance }).eq('phone', (user as any).phone);
-    }
-    addTransaction({
-      userId,
-      type: 'checkin',
-      amount: reward,
-      status: 'completed',
-      description: 'Daily check-in reward',
-    } as any);
-    return { success: true, reward };
-  } catch {
-    return { success: false, message: 'Check-in failed' };
-  }
+  console.warn('performCheckIn is deprecated, use supabase.rpc claim_checkin - prevents double-pay');
+  return { success: false, message: 'Use claim_checkin RPC' };
 }
 
 // ===== FIXED: purchaseProduct - phone retry + fixes stored id =====
@@ -742,13 +641,11 @@ export async function purchaseProduct(
       return { success: false, message: 'Invalid product details' };
     }
 
-    // Helper to handle success
     const handleSuccess = (result: any, realId: string) => {
       const newBalance = Number(result.new_balance);
       if (!Number.isFinite(newBalance) || newBalance < 0) {
         return { success: false, message: 'Purchase failed: invalid balance returned' };
       }
-      // FIX: If realId differs, fix stored id forever
       const updatedUser = { ...user, id: realId, balance: newBalance };
       setCurrentUser(updatedUser);
       const users = getUsers();
@@ -788,7 +685,6 @@ export async function purchaseProduct(
       return { success: true, message: `VIP${productId} purchased! New balance ${formatUGX(newBalance)}` };
     };
 
-    // 1. Try by current id
     const { data, error } = await supabase.rpc('purchase_product', {
       p_user_id: userId,
       p_product_id: productId,
@@ -798,9 +694,7 @@ export async function purchaseProduct(
     });
     if (error) {
       console.error('Purchase RPC failed:', error);
-      // If error is UUID cast error, try phone lookup
       if (String(error.message).includes('uuid') || String(error.message).includes('invalid input')) {
-        // fall through to phone retry below
       } else {
         return { success: false, message: `Purchase failed: ${error.message}` };
       }
@@ -809,14 +703,11 @@ export async function purchaseProduct(
       if (result?.success) {
         return handleSuccess(result, String(result.real_id || userId));
       }
-      // If not User not found, return message
       if (result?.message && result.message !== 'User not found') {
         return { success: false, message: result.message };
       }
-      // Else fall through to phone retry
     }
 
-    // 2. FIXED: Retry by phone - find real UUID
     if (user.phone) {
       const found = await findRealUserId('', user.phone);
       if (found && String(found.id) !== String(userId)) {
@@ -991,7 +882,6 @@ export async function redeemGiftCode(userId: string, enteredCode: string): Promi
       console.error('Gift balance update failed:', error);
       return { success: false, message: `Redeem failed: ${error.message}` };
     }
-    // FIXED: Also platform_users
     await supabase.from('platform_users').update({ wallet_balance: newBalance, balance: newBalance }).eq('id', userId);
     if ((user as any).phone) {
       await supabase.from('platform_users').update({ wallet_balance: newBalance, balance: newBalance }).eq('phone', (user as any).phone);
