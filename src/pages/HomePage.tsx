@@ -3,7 +3,8 @@ import { useNavigate } from 'react-router-dom';
 import { CreditCard, ArrowDownToLine, Calendar, CheckSquare, ChevronRight, Bell, Clock, TrendingUp } from 'lucide-react';
 import AppLayout from '@/components/layout/AppLayout';
 import MessageNotification from '@/components/features/MessageNotification';
-import { getCurrentUser, getUserProducts, creditDailyIncome, getNextPayoutMs, formatUGX, getFreshBalanceFromSupabase } from '@/lib/storage';
+import { getCurrentUser, getUserProducts, getNextPayoutMs, formatUGX, getFreshBalanceFromSupabase } from '@/lib/storage';
+import { supabase } from '@/lib/supabase'; // <- change to your path if needed: '@/integrations/supabase/client'
 import { PRODUCTS } from '@/constants/products';
 import { toast } from 'sonner';
 import heroBanner from '@/assets/hero-banner.jpg';
@@ -65,11 +66,7 @@ export default function HomePage() {
     const load = async () => {
       let user = getCurrentUser();
       if (!user) { navigate('/login'); return; }
-      if (user.balance === 0 || user.balance === null || user.balance === undefined) {
-        const fixedUser = { ...user, balance: 9000 };
-        localStorage.setItem('legend_user', JSON.stringify(fixedUser));
-        user = fixedUser;
-      }
+      // REMOVED: fake balance = 9000 if 0 - that was creating fake money
       const syncedBal = await syncBalance(user.id, user.phone);
       if (syncedBal !== null) {
         user = { ...user, balance: syncedBal };
@@ -79,9 +76,20 @@ export default function HomePage() {
       try {
         const products = await getUserProducts(user.id);
         setUserProducts(products);
-        const result = await creditDailyIncome(user.id);
-        if (result.credited > 0) {
-          toast.success(`Daily income credited: +${formatUGX(result.credited)}`, { duration: 6000, icon: '💰' });
+
+        // REAL DAILY INCOME - DB, not localStorage
+        const { data, error } = await supabase.rpc('claim_daily_income', { p_user_id: user.id });
+        if (!error && data?.credited > 0) {
+          toast.success(`Daily income credited: +${formatUGX(data.credited)}`, { duration: 6000, icon: '💰' });
+          // Update local balance + cumulative income to match DB
+          const freshUser = getCurrentUser();
+          const updated = {
+            ...freshUser,
+            balance: (freshUser?.balance || user.balance || 0) + data.credited,
+            cumulativeIncome: (freshUser?.cumulativeIncome || user.cumulativeIncome || 0) + data.credited,
+          };
+          localStorage.setItem('legend_user', JSON.stringify(updated));
+          setCurrentUser(updated);
         }
         const fresh = getCurrentUser();
         setCurrentUser(fresh);
@@ -191,4 +199,4 @@ export default function HomePage() {
       <div className="h-4" />
     </AppLayout>
   );
-}
+      }
