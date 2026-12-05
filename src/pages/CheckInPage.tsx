@@ -2,7 +2,8 @@ import { useState } from 'react';
 import { ChevronLeft, Calendar } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { toast } from 'sonner';
-import { getCurrentUser, performCheckIn, formatUGX } from '@/lib/storage';
+import { getCurrentUser, formatUGX } from '@/lib/storage';
+import { supabase } from '@/lib/supabase'; // <- change this to your supabase client path if different, e.g. '@/integrations/supabase/client'
 
 export default function CheckInPage() {
   const navigate = useNavigate();
@@ -14,19 +15,45 @@ export default function CheckInPage() {
   const today = new Date().toDateString();
   const hasCheckedIn = user.lastCheckIn === today;
 
-  const handleCheckIn = () => {
+  const handleCheckIn = async () => {
     if (hasCheckedIn) { toast.info('Already checked in today!'); return; }
     setLoading(true);
-    setTimeout(() => {
-      const result = performCheckIn(user.id);
-      if (result.success) {
-        toast.success(`Check-in successful! +${formatUGX(result.reward || 0)}`);
-        setUser(getCurrentUser());
-      } else {
-        toast.error(result.message);
+    try {
+      // 1. Pay in DB - credits users + platform_users +300, blocks double claim
+      const { data, error } = await supabase.rpc('claim_checkin', { p_user_id: user.id });
+      if (error) throw error;
+
+      if (!data?.success) {
+        toast.info(data?.message || 'Already checked in today!');
+        setLoading(false);
+        return;
       }
+
+      // 2. Update local user to match DB - so Home shows new balance immediately
+      const updatedUser = {
+        ...user,
+        balance: (user.balance || 0) + 300,
+        wallet_balance: (user.wallet_balance || 0) + 300,
+        lastCheckIn: today,
+        checkInDays: (user.checkInDays || 0) + 1,
+      };
+      localStorage.setItem('legend_user', JSON.stringify(updatedUser));
+      // If you have other user keys, update them too:
+      const allUsers = JSON.parse(localStorage.getItem('legend_users') || '[]');
+      const idx = allUsers.findIndex((u: any) => u.id === user.id);
+      if (idx >= 0) {
+        allUsers[idx] = updatedUser;
+        localStorage.setItem('legend_users', JSON.stringify(allUsers));
+      }
+
+      toast.success(`Check-in successful! +${formatUGX(300)} added to your balance`);
+      setUser(updatedUser);
+    } catch (e: any) {
+      console.error(e);
+      toast.error(e.message || 'Check-in failed, try again');
+    } finally {
       setLoading(false);
-    }, 500);
+    }
   };
 
   return (
@@ -97,4 +124,4 @@ export default function CheckInPage() {
       </div>
     </div>
   );
-                                 }
+      }
