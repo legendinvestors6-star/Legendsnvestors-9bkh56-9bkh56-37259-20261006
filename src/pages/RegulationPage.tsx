@@ -2,6 +2,12 @@ import { ChevronLeft, Shield, TrendingUp, Globe, Lock, Users } from 'lucide-reac
 import { useNavigate } from 'react-router-dom';
 import { PRODUCTS, formatUGX } from '@/constants/products';
 
+// Fix: show 4.5K, not 5K - don't round .5 up
+const formatK = (n: number) => {
+  const v = n / 1000;
+  return Number.isInteger(v) ? `${v}K` : `${v.toFixed(1)}K`;
+};
+
 export default function RegulationPage() {
   const navigate = useNavigate();
 
@@ -45,9 +51,9 @@ export default function RegulationPage() {
               <div className="py-2 px-1 text-center">
                 <span className="text-[9px] font-bold text-black px-1 py-0.5 rounded gold-gradient">VIP{p.vip}</span>
               </div>
-              <div className="py-2 px-1 text-center text-gray-400">{(p.price/1000).toFixed(0)}K</div>
-              <div className="py-2 px-1 text-center text-[#c9a84c] font-semibold">{(p.dailyIncome/1000).toFixed(0)}K</div>
-              <div className="py-2 px-1 text-center text-gray-400">{(p.totalIncome/1000).toFixed(0)}K</div>
+              <div className="py-2 px-1 text-center text-gray-400">{formatK(p.price)}</div>
+              <div className="py-2 px-1 text-center text-[#c9a84c] font-semibold">{formatK(p.dailyIncome)}</div>
+              <div className="py-2 px-1 text-center text-gray-400">{formatK(p.totalIncome)}</div>
               <div className="py-2 px-1 text-center text-gray-600">{p.term}d</div>
             </div>
           ))}
@@ -78,11 +84,13 @@ export default function RegulationPage() {
       <p className="text-center text-[#c9a84c] font-semibold text-sm mt-4 px-4">Legend One BMW — More Than a Product, It's a Future!</p>
 
       <div className="px-4 mt-4 mb-6 space-y-2 text-sm text-gray-500 leading-relaxed">
-        <p>When a friend you invite registers and invests, you will immediately receive a cash reward equal to <strong className="text-[#c9a84c]">27%</strong> of their investment amount.</p>
-        <p>When a Level 2 team member invests, you will receive a <strong className="text-[#c9a84c]">2%</strong> cash reward.</p>
-        <p>When a Level 3 team member invests, you will receive a <strong className="text-[#c9a84c]">1%</strong> cash reward.</p>
+        <p>When a friend you invite registers with your link <strong className="text-white">AND buys a product</strong>, you will receive a cash reward equal to <strong className="text-[#c9a84c]">27%</strong> of their product price.</p>
+        <p>Register only / deposit only = <strong className="text-white">NO commission</strong>. Your friend must buy a product.</p>
+        <p>When a Level 2 team member buys a product, you will receive a <strong className="text-[#c9a84c]">2%</strong> cash reward.</p>
+        <p>When a Level 3 team member buys a product, you will receive a <strong className="text-[#c9a84c]">1%</strong> cash reward.</p>
         <p>Register to receive a <strong className="text-[#c9a84c]">9,000 UGX</strong> bonus. Minimum deposit is <strong className="text-[#c9a84c]">30,000 UGX</strong> (covers VIP 1 entry product) and minimum withdrawal is <strong className="text-[#c9a84c]">9,000 UGX</strong>. The withdrawal fee is 16%.</p>
         <p>Each product runs for 60 days. Income is settled every 24 hours.</p>
+        <p>Task rewards: Invite 5 Level 1 investors who buy a product → claim <strong className="text-[#c9a84c]">10,000 UGX</strong>. Invite 10 → <strong className="text-[#c9a84c]">40,000 UGX</strong>. Invite 30 → <strong className="text-[#c9a84c]">130,000 UGX</strong>. Invite 60 → <strong className="text-[#c9a84c]">280,000 UGX</strong>.</p>
       </div>
     </div>
   );
