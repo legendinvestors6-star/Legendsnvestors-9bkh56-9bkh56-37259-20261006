@@ -15,9 +15,9 @@ import {
   getWithdrawOrders,
   getUserProducts,
   getTeamCommissions,
-  getTransactions,
   formatUGX
 } from '@/lib/storage';
+import { supabase } from '@/lib/supabase';
 
 type ProfileStats = {
   totalDeposited: number;
@@ -59,14 +59,66 @@ export default function ProfilePage() {
         return;
       }
 
-      setCurrentUser(user);
-
       try {
-        const txs = await getTransactions(user.id);
-        const recharges = await getRechargeOrders(user.id);
-        const withdrawals = await getWithdrawOrders(user.id);
-        const products = await getUserProducts(user.id);
-        const commissions = await getTeamCommissions(user.id);
+        // 1. Fresh user from DB - NOT localStorage stale value
+        // Try platform_users first (app reads this), fallback to users
+        let dbUser: any = null;
+        const { data: pu } = await supabase
+          .from('platform_users')
+          .select('*')
+          .eq('phone', user.phone)
+          .maybeSingle();
+        if (pu) dbUser = pu;
+        else {
+          const { data: u } = await supabase
+            .from('users')
+            .select('*')
+            .eq('phone', user.phone)
+            .maybeSingle();
+          if (u) dbUser = u;
+        }
+
+        const raw = dbUser || user;
+        const mapped = {
+          ...user,
+          ...raw,
+          id: raw.id || user.id,
+          phone: raw.phone || user.phone,
+          password: raw.password || user.password,
+          // DB is snake_case, UI is camelCase - map both
+          balance: Number(raw.wallet_balance ?? raw.balance ?? user.balance ?? 0),
+          cumulativeIncome: Number(raw.cumulative_income ?? raw.cumulativeIncome ?? user.cumulativeIncome ?? 0),
+          level: raw.level ?? user.level ?? 1,
+          referralCode: raw.referral_code ?? raw.referralCode ?? user.referralCode,
+          createdAt: raw.created_at ?? raw.createdAt ?? user.createdAt,
+        };
+        setCurrentUser(mapped);
+        // Sync local so Home / other pages also see fresh 48300
+        try { localStorage.setItem('currentUser', JSON.stringify(mapped)); } catch {}
+
+        // 2. Transactions from DB for 7-day chart (accumulative per day)
+        // Try both user ids (users.id != platform_users.id)
+        let txs: any[] = [];
+        const { data: tx1 } = await supabase
+          .from('transactions')
+          .select('*')
+          .eq('user_id', raw.id)
+          .order('created_at', { ascending: false })
+          .limit(200);
+        if (tx1) txs = tx1;
+        // If no txs, try by phone via users table id
+        if (txs.length === 0 && raw.phone) {
+          const { data: u2 } = await supabase.from('users').select('id').eq('phone', raw.phone).maybeSingle();
+          if (u2 && u2.id !== raw.id) {
+            const { data: tx2 } = await supabase
+              .from('transactions')
+              .select('*')
+              .eq('user_id', u2.id)
+              .order('created_at', { ascending: false })
+              .limit(200);
+            if (tx2) txs = [...txs, ...tx2];
+          }
+        }
 
         const days: { date: string; label: string; amount: number }[] = [];
         for (let i = 6; i >= 0; i--) {
@@ -75,11 +127,17 @@ export default function ProfilePage() {
           const dateStr = d.toDateString();
           const label = i === 0 ? 'Today' : d.toLocaleDateString('en-US', { weekday: 'short' });
           const amount = txs
-            .filter((t: any) => t.type === 'income' && new Date(t.createdAt).toDateString() === dateStr)
+            .filter((t: any) => t.type === 'income' && new Date(t.created_at || t.createdAt).toDateString() === dateStr)
             .reduce((s: number, t: any) => s + Number(t.amount || 0), 0);
-
           days.push({ date: dateStr, label, amount });
         }
+        setChartData(days);
+
+        // 3. Stats from storage helpers
+        const recharges = await getRechargeOrders(user.id);
+        const withdrawals = await getWithdrawOrders(user.id);
+        const products = await getUserProducts(user.id);
+        const commissions = await getTeamCommissions(user.id);
 
         const totalDeposited = recharges
           .filter((r: any) => r.status === 'completed')
@@ -96,7 +154,6 @@ export default function ProfilePage() {
           Number(commissions.level2 || 0) +
           Number(commissions.level3 || 0);
 
-        setChartData(days);
         setStats({
           totalDeposited,
           totalWithdrawn,
@@ -108,6 +165,8 @@ export default function ProfilePage() {
         });
       } catch (error) {
         console.error('ProfilePage load error:', error);
+        // Fallback to local if DB fails
+        setCurrentUser(user);
       }
     };
 
@@ -129,31 +188,31 @@ export default function ProfilePage() {
       toast.error('Enter your current password');
       return;
     }
-
     if (oldPassword !== currentUser.password) {
       toast.error('Current password is incorrect');
       return;
     }
-
     if (!newPassword || newPassword.length < 6) {
       toast.error('New password must be at least 6 characters');
       return;
     }
-
     if (newPassword !== confirmPassword) {
       toast.error('New passwords do not match');
       return;
     }
-
     if (newPassword === oldPassword) {
       toast.error('New password must differ from current password');
       return;
     }
 
     setSaving(true);
-
     try {
+      // Update DB - BOTH tables by phone (ids differ)
+      await supabase.from('users').update({ password: newPassword }).eq('phone', currentUser.phone);
+      await supabase.from('platform_users').update({ password: newPassword }).eq('phone', currentUser.phone);
+      // Keep local in sync
       await updateUser(currentUser.id, { password: newPassword });
+      setCurrentUser((prev: any) => ({ ...prev, password: newPassword }));
       toast.success('Password updated successfully');
       setOldPassword('');
       setNewPassword('');
@@ -452,4 +511,4 @@ export default function ProfilePage() {
       </div>
     </div>
   );
-}
+    }
