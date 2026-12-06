@@ -38,19 +38,41 @@ export default function MinePage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [navigate]);
 
-  // ✅ Same rule as everywhere: Referral = friend BUYS product, not deposit
+  // ✅ FIXED: Cumulative from DB users.cumulative_income (single source of truth)
+  // BEFORE bug: only counted ['income','bonus','referral','checkin'] and only 1 user_id.
+  // It missed 'daily_income' (4500) + 'gift' (300), and users.id != platform_users.id,
+  // so it found 0 txs and fell back to stale localStorage 0.
   const loadStats = async (u: any) => {
     const phone = u?.phone || '';
     if (!phone) return;
     try {
-      // Cumulative from transactions (income + bonus + referral + checkin)
-      const { data: txs } = await supabase.from('transactions').select('type,amount').eq('user_id', u.id).limit(500);
+      // 1. FIXED Cumulative: read from DB, never from localStorage
+      const ids = new Set<string>([String(u.id)]);
+      const { data: puRow } = await supabase.from('platform_users').select('id,cumulative_income').eq('phone', phone).maybeSingle();
+      const { data: uRow } = await supabase.from('users').select('id,cumulative_income').eq('phone', phone).maybeSingle();
+      if (puRow?.id) ids.add(String(puRow.id));
+      if (uRow?.id) ids.add(String(uRow.id));
+      const dbCumulative = Math.max(Number(puRow?.cumulative_income || 0), Number(uRow?.cumulative_income || 0));
+
+      // 2. Also sum transactions across BOTH ids with ALL income types
+      const { data: txs } = await supabase.from('transactions').select('type,amount').in('user_id', [...ids]).limit(500);
+      const INCOME_TYPES = ['daily_income', 'gift', 'bonus', 'referral', 'checkin', 'income', 'daily', 'task'];
       let txTotal = 0;
       (txs || []).forEach((t: any) => {
-        if (['income', 'bonus', 'referral', 'checkin'].includes(String(t.type || '').toLowerCase())) txTotal += Number(t.amount || 0);
+        if (INCOME_TYPES.includes(String(t.type || '').toLowerCase())) txTotal += Number(t.amount || 0);
       });
-      const localCum = Number(u.cumulativeIncome || 0);
-      setCumulative(txTotal > 0 ? txTotal : localCum);
+
+      // DB is source of truth (13800). txTotal should match it.
+      const total = Math.max(dbCumulative, txTotal);
+      setCumulative(total);
+      // Keep local in sync so it never shows stale 0 again
+      try {
+        const updated = { ...u, cumulativeIncome: total };
+        saveUser(updated);
+        localStorage.setItem('legend_user', JSON.stringify(updated));
+        localStorage.setItem('currentUser', JSON.stringify(updated));
+        setUser(updated);
+      } catch {}
 
       // Team + Referral commission
       const { data: team } = await supabase.rpc('get_team_stats', { p_phone: phone });
@@ -205,4 +227,4 @@ export default function MinePage() {
       </div>
     </AppLayout>
   );
-                    }
+          }
