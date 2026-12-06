@@ -24,9 +24,9 @@ function getCurrentUserId(): string | null {
 function getCurrentUserPhone(): string {
   try {
     const raw = localStorage.getItem('legend_user');
-    if (raw) return JSON.parse(raw).phone || '';
+    if (raw) return JSON.parse(raw).phone || JSON.parse(raw).phone_number || '';
     const raw2 = localStorage.getItem('user');
-    if (raw2) return JSON.parse(raw2).phone || '';
+    if (raw2) return JSON.parse(raw2).phone || JSON.parse(raw2).phone_number || '';
   } catch {}
   return '';
 }
@@ -35,7 +35,6 @@ const formatUGX = (n: number) => `UGX ${Number(n||0).toLocaleString()}`;
 
 function getStatusConfig(status: string) {
   const s = (status || '').toLowerCase();
-  // FIX: 'submitted' = PesaJet credited wallet = Approved, not Pending
   if (s === 'approved' || s === 'completed' || s === 'success' || s === 'successful' || s === 'paid' || s === 'submitted') {
     return { icon: CheckCircle, label: 'Approved', color: '#22c55e', bg: 'rgba(34,197,94,0.1)', border: 'rgba(34,197,94,0.25)' };
   }
@@ -121,31 +120,52 @@ export default function RechargeStatusPage() {
       setCurrentUser({ id: userId });
       const userPhone = getCurrentUserPhone();
 
+      // FIX: Resolve BOTH ids - users.id and platform_users.id - by phone
+      // Recharge could be saved under either one
+      let ids: string[] = [];
+      if (userId) ids.push(String(userId));
+      if (userPhone) {
+        try {
+          const [u1, u2] = await Promise.all([
+            supabase.from('users').select('id').eq('phone', userPhone).maybeSingle(),
+            supabase.from('platform_users').select('id').eq('phone', userPhone).maybeSingle(),
+          ]);
+          if (u1.data?.id) ids.push(String(u1.data.id));
+          if (u2.data?.id) ids.push(String(u2.data.id));
+          // Also try phone_number column variant
+          if (!u1.data && !u2.data) {
+            const { data: u3 } = await supabase.from('users').select('id').eq('phone_number', userPhone).maybeSingle();
+            if (u3?.id) ids.push(String(u3.id));
+          }
+        } catch {}
+      }
+      ids = [...new Set(ids.filter(Boolean))];
+
       let allOrders: any[] = [];
 
-      // 1. Query by user_id
+      // 1. Query by ALL user_ids at once
       try {
         const { data, error } = await supabase
           .from('investment_packages')
           .select('*')
-          .eq('user_id', userId)
+          .in('user_id', ids)
           .order('created_at', { ascending: false });
         if (error) console.log('Supabase error (by user_id):', error.message);
         if (data) allOrders = data;
       } catch (e) { console.log('supabase error', e); }
 
-      // 2. Fallback by phone_number (different phone formats)
+      // 2. Fallback by phone_number (different phone formats) - check ALL variants, don't break early
       if (userPhone) {
         const digits = String(userPhone).replace(/\D/g, '');
-        const variants = new Set<string>([userPhone]);
+        const variants = new Set<string>([userPhone, digits]);
         if (digits.startsWith('0') && digits.length === 10) {
           variants.add(`+256${digits.slice(1)}`);
           variants.add(`256${digits.slice(1)}`);
-          variants.add(digits);
         } else if (digits.startsWith('256') && digits.length === 12) {
           variants.add(`+${digits}`);
           variants.add(`0${digits.slice(3)}`);
-          variants.add(digits);
+        } else if (digits.startsWith('256') && digits.length === 13) {
+          variants.add(digits.slice(3));
         }
         for (const p of variants) {
           try {
@@ -155,27 +175,24 @@ export default function RechargeStatusPage() {
               .eq('phone_number', p)
               .order('created_at', { ascending: false });
             if (data?.length) {
-              const ids = new Set(allOrders.map((o: any) => o.id));
-              data.forEach((o: any) => { if (!ids.has(o.id)) allOrders.push(o); });
-              break;
+              const existing = new Set(allOrders.map((o: any) => o.id));
+              data.forEach((o: any) => { if (!existing.has(o.id)) { allOrders.push(o); existing.add(o.id); } });
             }
           } catch {}
         }
+        // 2b. Also match by last 9 digits - sender number may differ in prefix but same person
+        // Do this client-side after fetching? Skip - phone variants above cover most cases.
       }
 
-      // 3. FIXED: NO product_name filter.
-      // Old code deleted all rows because DB rows don't have product_name='RECHARGE'.
-      // Keep ALL orders for this user - they are all recharges in this table for this user.
-      // If you later save investments in same table, filter by amount/status instead, not product_name.
       const recharges = allOrders;
 
-      // 4. Merge localStorage orders
+      // 3. Merge localStorage orders
       try {
         const local = JSON.parse(localStorage.getItem('legend_recharge_orders') || '[]');
-        const localFiltered = local.filter((o: any) => o.userId === userId || o.user_id === userId);
-        const ids = new Set(recharges.map((o: any) => o.id));
+        const localFiltered = local.filter((o: any) => ids.includes(String(o.userId || o.user_id || '')) || o.userId === userId || o.user_id === userId);
+        const existingIds = new Set(recharges.map((o: any) => o.id));
         localFiltered.forEach((o: any) => {
-          if (!ids.has(o.id)) recharges.push({
+          if (!existingIds.has(o.id)) recharges.push({
             ...o,
             created_at: o.createdAt || o.created_at,
             amount: o.amount,
@@ -186,7 +203,7 @@ export default function RechargeStatusPage() {
         });
       } catch {}
 
-      console.log('DEBUG RechargeStatus - userId:', userId, 'phone:', userPhone, 'found:', recharges.length, recharges);
+      console.log('DEBUG RechargeStatus - ids:', ids, 'phone:', userPhone, 'found:', recharges.length, recharges);
       setOrders(recharges.sort((a: any, b: any) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()));
     };
     load();
@@ -196,7 +213,6 @@ export default function RechargeStatusPage() {
 
   if (!currentUser) return null;
 
-  // FIXED: submitted = approved (PesaJet credited). pending = only true pending.
   const isApproved = (s: string) => ['approved','completed','success','successful','paid','submitted'].includes((s||'').toLowerCase());
   const isPending = (s: string) => ['pending','awaiting','processing'].includes((s||'').toLowerCase());
   const isRejected = (s: string) => ['rejected','failed','cancelled','canceled'].includes((s||'').toLowerCase());
