@@ -24,10 +24,7 @@ import { toast } from 'sonner';
 import { supabase } from '@/lib/supabase';
 import {
   approvePasswordReset,
-  createGiftCode,
-  deleteGiftCode,
   formatUGX,
-  getGiftCodes,
   getPasswordResets,
   rejectPasswordReset,
   setCurrentUser,
@@ -65,6 +62,16 @@ type RechargeOrder = {
   submitted_at?: string | null;
   created_at?: string | null;
   pesajet_id?: string | null;
+};
+
+type GiftCodeRow = {
+  id: string;
+  code: string;
+  amount: number;
+  used_by: string | null;
+  used_at?: string | null;
+  expires_at?: string | null;
+  created_at?: string | null;
 };
 
 const tabs: { key: AdminTab; label: string; icon: typeof Users }[] = [
@@ -147,6 +154,13 @@ function PesaJetTab({ orders, loading, loadError, onRefresh }: { orders: Recharg
   );
 }
 
+function generateGiftCode() {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  let out = '';
+  for (let i = 0; i < 8; i++) out += chars[Math.floor(Math.random() * chars.length)];
+  return out;
+}
+
 export default function AdminPage() {
   const navigate = useNavigate();
   const [tab, setTab] = useState<AdminTab>('users');
@@ -160,6 +174,7 @@ export default function AdminPage() {
   const [supaProducts, setSupaProducts] = useState<any[]>([]);
   const [allReferrals, setAllReferrals] = useState<any[]>([]);
   const [openTeam, setOpenTeam] = useState<Record<string, boolean>>({});
+  const [giftCodes, setGiftCodes] = useState<GiftCodeRow[]>([]);
 
   const [adjustUser, setAdjustUser] = useState<AdminUser | null>(null);
   const [adjustType, setAdjustType] = useState<'ADD' | 'DEDUCT'>('ADD');
@@ -169,13 +184,13 @@ export default function AdminPage() {
   const loadAllFromSupabase = useCallback(async () => {
     setLoading(true);
     setLoadError('');
-    const [usersResult, rechargeResult, withdrawalsResult, productsResult, referralsResult] = await Promise.all([
+    const [usersResult, rechargeResult, withdrawalsResult, productsResult, referralsResult, giftsResult] = await Promise.all([
       supabase.from('platform_users').select('*').order('created_at', { ascending: false }).limit(500),
-      // FIX: Removed .eq('product_name','RECHARGE') - DB rows don't have that, it returned 0
       supabase.from('investment_packages').select('*').order('created_at', { ascending: false }).limit(500),
       supabase.from('withdraw_orders').select('*').order('created_at', { ascending: false }).limit(500),
       supabase.from('user_products').select('*').order('purchase_date', { ascending: false }).limit(500),
       supabase.rpc('get_admin_referrals'),
+      supabase.from('gift_codes').select('*').order('created_at', { ascending: false }).limit(200),
     ]);
 
     if (usersResult.error) console.error('Admin users load failed:', usersResult.error.message);
@@ -191,6 +206,8 @@ export default function AdminPage() {
     else setSupaProducts(productsResult.data || []);
     if (referralsResult.error) console.error('Admin referrals load failed:', referralsResult.error.message);
     else setAllReferrals(referralsResult.data || []);
+    if (giftsResult.error) console.error('Gift codes load failed:', giftsResult.error.message);
+    else setGiftCodes((giftsResult.data || []) as GiftCodeRow[]);
 
     const databaseUsers: AdminUser[] = (usersResult.data || []).map((user: any) => ({
       id: String(user.id),
@@ -276,8 +293,6 @@ export default function AdminPage() {
     setAdjustAmount('');
   };
 
-  // FIXED: Updates BOTH platform_users AND users + creates transaction
-  // Old code only updated platform_users, user app reads users + legend_user, so user saw nothing
   const confirmAdjust = async () => {
     if (!adjustUser) return;
     const amount = Number.parseInt(adjustAmount.replace(/\D/g, ''), 10);
@@ -296,18 +311,14 @@ export default function AdminPage() {
 
       if (rpcError) {
         console.log('RPC failed, using fallback:', rpcError.message);
-        // Fallback: update BOTH tables
         const r1 = await supabase.from('platform_users').update({ wallet_balance: newBalance, balance: newBalance }).eq('id', adjustUser.id);
         if (r1.error) throw r1.error;
-        // Users table - by id, then by phone (ids may differ between tables)
         const r2 = await supabase.from('users').update({ balance: newBalance }).eq('id', adjustUser.id);
         if (r2.error) console.log('users by id failed:', r2.error.message);
         if (adjustUser.phone) {
           await supabase.from('users').update({ balance: newBalance }).eq('phone', adjustUser.phone);
-          // Also try phone_number column variant
           await supabase.from('users').update({ balance: newBalance }).eq('phone_number', adjustUser.phone);
         }
-        // Transaction so Records shows it
         const { error: txError } = await supabase.from('transactions').insert({
           user_id: adjustUser.id,
           type: 'bonus',
@@ -346,18 +357,29 @@ export default function AdminPage() {
     setRefresh((value) => value + 1);
   };
 
-  const handleCreateGiftCode = () => {
+  // FIXED: Create gift code in DB (gift_codes), not localStorage
+  const handleCreateGiftCode = async () => {
     const amount = Number.parseInt(window.prompt('Gift code amount in UGX:') || '', 10);
     if (!Number.isSafeInteger(amount) || amount <= 0) { toast.error('Enter a valid positive amount.'); return; }
+    const code = generateGiftCode();
     const expiresAt = new Date(Date.now() + 30 * 60 * 1000).toISOString();
     try {
-      createGiftCode(amount, undefined, expiresAt);
-      toast.success('Redeem code created.');
+      const { error } = await supabase.from('gift_codes').insert({ code, amount, expires_at: expiresAt });
+      if (error) throw error;
+      toast.success(`Redeem code created: ${code} - ${formatUGX(amount)}`);
       setRefresh((value) => value + 1);
-    } catch (error) {
+    } catch (error: any) {
       console.error('Could not create gift code:', error);
-      toast.error('Could not create redeem code.');
+      toast.error(error?.message || 'Could not create redeem code.');
     }
+  };
+
+  const handleDeleteGiftCode = async (id: string, code: string) => {
+    if (!window.confirm(`Delete code ${code}?`)) return;
+    const { error } = await supabase.from('gift_codes').delete().eq('id', id);
+    if (error) { toast.error('Could not delete code.'); return; }
+    toast.success('Redeem code deleted.');
+    setRefresh((value) => value + 1);
   };
 
   const filteredUsers = users.filter((user) => {
@@ -676,20 +698,31 @@ export default function AdminPage() {
         {tab === 'gifts' && (
           <div className="space-y-3">
             <div className="rounded-2xl p-4" style={{ background: '#111', border: '1px solid rgba(201,168,76,0.3)' }}>
-              <p className="text-white font-bold text-sm mb-3">Create Redeem Code</p>
-              <button type="button" onClick={handleCreateGiftCode} className="w-full py-3 rounded-xl font-black text-black" style={{ background: 'linear-gradient(135deg, #c9a84c, #f0c040)' }}>+ Create Redeem Code</button>
+              <p className="text-white font-bold text-sm mb-1">Create Redeem Code</p>
+              <p className="text-gray-500 text-xs mb-3">Codes are saved to DB - user can redeem instantly. Expires in 30 min.</p>
+              <button type="button" onClick={() => void handleCreateGiftCode()} className="w-full py-3 rounded-xl font-black text-black" style={{ background: 'linear-gradient(135deg, #c9a84c, #f0c040)' }}>+ Create Redeem Code</button>
             </div>
-            {getGiftCodes().map((giftCode: any) => (
-              <div key={giftCode.id} className="rounded-xl p-3 flex justify-between items-center" style={{ background: '#111', border: '1px solid #2a2a2a' }}>
-                <div>
-                  <p className="text-[#c9a84c] font-black text-sm">{giftCode.code}</p>
-                  <p className="text-white text-xs">{formatUGX(giftCode.amount)}{giftCode.usedBy ? ' • USED' : ''}</p>
+            {giftCodes.map((giftCode) => {
+              const isExpired = giftCode.expires_at && new Date(giftCode.expires_at) < new Date();
+              const isUsed = !!giftCode.used_by;
+              return (
+                <div key={giftCode.id} className="rounded-xl p-3 flex justify-between items-center" style={{ background: '#111', border: '1px solid #2a2a2a' }}>
+                  <div>
+                    <p className="text-[#c9a84c] font-black text-sm">{giftCode.code}</p>
+                    <p className="text-white text-xs">{formatUGX(giftCode.amount)}{isUsed ? ` • USED by ${giftCode.used_by}` : isExpired ? ' • EXPIRED' : ' • ACTIVE'}</p>
+                    {giftCode.expires_at && <p className="text-gray-500 text-[10px]">Expires: {formatDate(giftCode.expires_at)}</p>}
+                  </div>
+                  <button type="button" aria-label={`Delete redeem code ${giftCode.code}`} onClick={() => void handleDeleteGiftCode(giftCode.id, giftCode.code)} className="w-8 h-8 rounded flex items-center justify-center" style={{ background: 'rgba(239,68,68,0.1)' }}>
+                    <Trash2 size={14} className="text-red-400" />
+                  </button>
                 </div>
-                <button type="button" aria-label={`Delete redeem code ${giftCode.code}`} onClick={() => { if (!window.confirm(`Delete code ${giftCode.code}?`)) return; deleteGiftCode(giftCode.id); toast.success('Redeem code deleted.'); setRefresh((value) => value + 1); }} className="w-8 h-8 rounded flex items-center justify-center" style={{ background: 'rgba(239,68,68,0.1)' }}>
-                  <Trash2 size={14} className="text-red-400" />
-                </button>
+              );
+            })}
+            {giftCodes.length === 0 && !loading && (
+              <div className="rounded-2xl p-6 text-center" style={{ background: '#111', border: '1px dashed #333' }}>
+                <p className="text-gray-400 text-sm">No gift codes in DB yet</p>
               </div>
-            ))}
+            )}
           </div>
         )}
 
@@ -770,4 +803,4 @@ function StatCard({ icon, iconBg, label, value, valueColor }: { icon: React.Reac
       <p className="font-black text-sm mt-1" style={{ color: valueColor }}>{value}</p>
     </div>
   );
-  }
+      }
