@@ -34,22 +34,47 @@ export default function WithdrawPage() {
     const load = async () => {
       const rawUser = getCurrentUserData();
       const userId = getCurrentUserId();
-      if (!userId) { navigate('/login'); return; }
-      
-      // Get fresh user from Supabase
-      let user = rawUser;
+      if (!userId && !rawUser?.phone) { navigate('/login'); return; }
+      const phone = rawUser?.phone || rawUser?.phone_number || '';
+
+      // FIX: Resolve BOTH ids - users.id and platform_users.id - by phone
+      // Products could be saved under either one
+      let ids: string[] = [];
+      if (userId) ids.push(userId);
+
+      let user: any = rawUser;
       try {
-        const { data } = await supabase.from('users').select('*').eq('id', userId).single();
-        if (data) {
-          user = { ...data, balance: Number(data.balance), bankCard: rawUser?.bankCard || data.bankCard || null, id: data.id };
+        if (phone) {
+          const [u1, u2] = await Promise.all([
+            supabase.from('users').select('*').eq('phone', phone).maybeSingle(),
+            supabase.from('platform_users').select('*').eq('phone', phone).maybeSingle(),
+          ]);
+          // Prefer users row for balance (that's what Profile uses)
+          if (u1.data) user = { ...u1.data, balance: Number(u1.data.balance), bankCard: rawUser?.bankCard || u1.data.bankCard || u1.data.bank_card || null, id: u1.data.id, phone };
+          else if (u2.data) user = { ...u2.data, balance: Number(u2.data.wallet_balance ?? u2.data.balance ?? 0), bankCard: rawUser?.bankCard || u2.data.bankCard || u2.data.bank_card || null, id: u2.data.id, phone };
+          if (u1.data?.id) ids.push(String(u1.data.id));
+          if (u2.data?.id) ids.push(String(u2.data.id));
+        } else if (userId) {
+          const { data } = await supabase.from('users').select('*').eq('id', userId).maybeSingle();
+          if (data) user = { ...data, balance: Number(data.balance), bankCard: rawUser?.bankCard || data.bankCard || data.bank_card || null, id: data.id };
         }
       } catch {}
-      
-      setCurrentUser(user || { id: userId, balance: 0, bankCard: rawUser?.bankCard });
 
+      ids = [...new Set(ids.filter(Boolean))];
+      setCurrentUser(user || { id: userId, balance: 0, bankCard: rawUser?.bankCard, phone });
+
+      // FIX: Query products by ALL possible user_ids, not just one
       try {
-        const { data: products } = await supabase.from('user_products').select('*').eq('user_id', userId);
-        setUserProducts(products || []);
+        if (ids.length > 0) {
+          const { data: products, error } = await supabase.from('user_products').select('*').in('user_id', ids);
+          if (!error && products) {
+            setUserProducts(products);
+            return;
+          }
+          console.log('products load error', error);
+        }
+        const local = JSON.parse(localStorage.getItem('legend_user_products') || '[]');
+        setUserProducts(local.filter((p: any) => p.userId === userId || ids.includes(String(p.userId || p.user_id || ''))));
       } catch {
         const local = JSON.parse(localStorage.getItem('legend_user_products') || '[]');
         setUserProducts(local.filter((p: any) => p.userId === userId));
@@ -60,7 +85,8 @@ export default function WithdrawPage() {
 
   if (!currentUser) return null;
 
-  const hasActiveProduct = userProducts.some((p) => p.status === 'active');
+  // FIX: case-insensitive, handles 'active' / 'Active' / 'ACTIVE'
+  const hasActiveProduct = userProducts.some((p) => String(p.status || '').toLowerCase() === 'active');
   const numAmount = parseInt(amount) || 0;
   const fee = Math.floor(numAmount * WITHDRAWAL_FEE_RATE);
   const received = numAmount - fee;
@@ -90,11 +116,12 @@ export default function WithdrawPage() {
 
     try {
       const orderId = Math.random().toString(36).slice(2, 11) + Date.now().toString(36);
-      
+
       // 1. Create withdraw order in Supabase so ADMIN CAN SEE IT!
       const { error: orderError } = await supabase.from('withdraw_orders').insert({
         id: orderId,
         user_id: currentUser.id,
+        phone_number: currentUser.phone || '',
         amount: numAmount,
         received_amount: received,
         fee: fee,
@@ -109,12 +136,16 @@ export default function WithdrawPage() {
         return;
       }
 
-      // 2. Deduct balance immediately
+      // 2. Deduct balance from BOTH tables so it stays deducted everywhere
       const newBalance = currentUser.balance - numAmount;
-      
-      // Update Supabase users table
-      await supabase.from('users').update({ balance: newBalance }).eq('id', currentUser.id);
-      
+
+      if (currentUser.phone) {
+        await supabase.from('users').update({ balance: newBalance }).eq('phone', currentUser.phone);
+        await supabase.from('platform_users').update({ balance: newBalance, wallet_balance: newBalance }).eq('phone', currentUser.phone);
+      } else {
+        await supabase.from('users').update({ balance: newBalance }).eq('id', currentUser.id);
+      }
+
       // Update localStorage legend_user too
       try {
         const raw = localStorage.getItem('legend_user');
@@ -213,4 +244,4 @@ export default function WithdrawPage() {
       </div>
     </div>
   );
-          }
+                                                               }
