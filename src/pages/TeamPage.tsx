@@ -34,6 +34,32 @@ export default function TeamPage() {
   const [teamProductSales, setTeamProductSales] = useState(0);
   const [commissions, setCommissions] = useState({ level1: 0, level2: 0, level3: 0 });
   const [memberCommission, setMemberCommission] = useState<Record<string, number>>({});
+  const [referralCode, setReferralCode] = useState(currentUser?.referralCode || '');
+
+  // FIX 1: Always fetch FRESH referral_code from Supabase, don't trust stale localStorage
+  useEffect(() => {
+    const fetchFreshCode = async () => {
+      if (!currentUser?.id) return;
+      const { data } = await supabase
+        .from('platform_users')
+        .select('referral_code')
+        .eq('id', currentUser.id)
+        .single();
+      if (data?.referral_code) {
+        setReferralCode(data.referral_code);
+        // Update localStorage so next time it's not stale
+        const raw = localStorage.getItem('legend_user');
+        if (raw) {
+          try {
+            const u = JSON.parse(raw);
+            u.referral_code = data.referral_code;
+            localStorage.setItem('legend_user', JSON.stringify(u));
+          } catch {}
+        }
+      }
+    };
+    fetchFreshCode();
+  }, [currentUser?.id]);
 
   useEffect(() => {
     if (!currentUser) { navigate('/login'); return; }
@@ -61,17 +87,15 @@ export default function TeamPage() {
         const completedDeps = uniqueDeps.filter((d: any) => ['completed','approved','paid','successful','submitted'].includes(String(d.status||'').toLowerCase()));
         setTeamDeposit(completedDeps.reduce((s, d: any) => s + Number(d.amount || 0), 0));
 
-        // --- 2. ✅ CORRECT RULE: Commission ONLY from PRODUCT PURCHASES ---
-        // Friend must: register via link + login + BUY a product
-        // If friend only registers / deposits but buys nothing -> commission = 0
+        // --- 2. Commission ONLY from PRODUCT PURCHASES ---
         const [prodById, prodByPhone] = await Promise.all([
-          supabase.from('user_products').select('id,user_id, product_name, price, purchase_price, amount, phone_number, purchase_date').in('user_id', memberIds).limit(500),
-          memberPhones.length ? supabase.from('user_products').select('id,user_id, product_name, price, purchase_price, amount, phone_number, purchase_date').in('phone_number', memberPhones).limit(500) : { data: [] as any[] },
+          supabase.from('user_products').select('id,user_id, price, purchase_date').in('user_id', memberIds).limit(500),
+          memberPhones.length ? supabase.from('user_products').select('id,user_id, price, purchase_date').in('user_id', memberPhones).limit(500) : { data: [] as any[] },
         ]);
         const allProds = [...(prodById.data || []), ...(prodByPhone.data || [])];
         const seenProd = new Set();
         const uniqueProds = allProds.filter((p: any) => {
-          const key = p.id ? String(p.id) : `${p.user_id}-${p.price || p.amount}-${p.purchase_date}`;
+          const key = p.id ? String(p.id) : `${p.user_id}-${p.price}-${p.purchase_date}`;
           if (seenProd.has(key)) return false; seenProd.add(key); return true;
         });
 
@@ -86,19 +110,15 @@ export default function TeamPage() {
         let buyL1 = 0, buyL2 = 0, buyL3 = 0;
         const perMember: Record<string, number> = {};
         uniqueProds.forEach((p: any) => {
-          const amt = Number(p.price || p.purchase_price || p.amount || 0);
+          const amt = Number(p.price || 0);
           let lvl = levelById.get(String(p.user_id));
-          if (!lvl && p.phone_number) lvl = levelByPhone.get(String(p.phone_number));
           if (!lvl) return;
           const comm = Math.floor(amt * (RATES[lvl] || 0));
           if (lvl === 1) buyL1 += amt;
           else if (lvl === 2) buyL2 += amt;
           else if (lvl === 3) buyL3 += amt;
-          // Per-member commission for list display
-          const key = String(p.user_id || p.phone_number);
+          const key = String(p.user_id);
           perMember[key] = (perMember[key] || 0) + comm;
-          // Also map by phone so render can find it
-          if (p.phone_number) perMember[String(p.phone_number)] = (perMember[String(p.phone_number)] || 0) + comm;
         });
 
         setTeamProductSales(buyL1 + buyL2 + buyL3);
@@ -121,9 +141,15 @@ export default function TeamPage() {
   const level3 = team.filter((m: any) => Number(m.level) === 3);
   const totalTeam = team.length;
   const totalCommission = commissions.level1 + commissions.level2 + commissions.level3;
-  const referralUrl = `${window.location.origin}/register?ref=${currentUser.referralCode || ''}`;
+
+  // FIX 2: Use fresh referralCode state, not stale localStorage value
+  const referralUrl = `${window.location.origin}/register?ref=${referralCode || ''}`;
 
   const copy = () => {
+    if (!referralCode) {
+      toast.error('Referral code not loaded yet, wait a second and try again');
+      return;
+    }
     navigator.clipboard.writeText(referralUrl);
     setCopied(true);
     toast.success('Invite link copied!');
@@ -196,7 +222,7 @@ export default function TeamPage() {
         <p className="text-gray-400 text-sm mb-2 font-medium">Share URL</p>
         <div className="flex items-center gap-2 mb-3">
           <div className="flex-1 rounded-xl px-3 py-2.5 text-xs text-gray-400 truncate" style={{ background: '#1e1e1e', border: '1px solid #333' }}>
-            {referralUrl}
+            {referralCode ? referralUrl : 'Loading your invite link...'}
           </div>
           <button onClick={copy} className="w-9 h-9 rounded-xl flex items-center justify-center" style={{ background: '#2a2a2a' }}>
             {copied ? <Check size={14} className="text-green-400" /> : <Copy size={14} className="text-gray-400" />}
@@ -261,4 +287,4 @@ export default function TeamPage() {
       <div className="h-4" />
     </AppLayout>
   );
-            }
+    }
