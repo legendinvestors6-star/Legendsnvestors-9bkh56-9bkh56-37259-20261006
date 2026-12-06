@@ -67,8 +67,10 @@ export default function HomePage() {
     return null;
   };
 
-  // ✅ FIX: Calculate REAL cumulative + referral commission from DB
-  // Cumulative = Daily Income (from products) + Referral (friend buys product) + Task Rewards + Gift Bonus
+  // ✅ FIXED: Cumulative from DB users.cumulative_income (single source of truth)
+  // BEFORE bug: only counted types ['income','bonus','referral','checkin'] and only 1 user_id.
+  // It missed 'daily_income' (4500) and 'gift' (300), and users.id != platform_users.id,
+  // so it found 0 transactions and fell back to stale localStorage 0.
   const loadEarnings = async (userId: string, phone: string) => {
     try {
       // 1. Team + Referral commission (same rule as TeamPage / Records)
@@ -98,18 +100,37 @@ export default function HomePage() {
       }
       setReferralCommission(refComm);
 
-      // 2. Cumulative from transactions (bonus + referral + income) + product income
-      const { data: txs } = await supabase.from('transactions').select('type,amount').in('user_id', [userId]).limit(500);
+      // 2. FIXED Cumulative: read users.cumulative_income directly - never calculate from localStorage
+      // Collect BOTH ids (users.id and platform_users.id can differ)
+      const ids = new Set<string>([String(userId)]);
+      const { data: puRow } = await supabase.from('platform_users').select('id,cumulative_income').eq('phone', phone).maybeSingle();
+      const { data: uRow } = await supabase.from('users').select('id,cumulative_income').eq('phone', phone).maybeSingle();
+      if (puRow?.id) ids.add(String(puRow.id));
+      if (uRow?.id) ids.add(String(uRow.id));
+      const dbCumulative = Math.max(Number(puRow?.cumulative_income || 0), Number(uRow?.cumulative_income || 0));
+
+      // 3. Also sum transactions across BOTH ids with ALL income types
+      const { data: txs } = await supabase.from('transactions').select('type,amount').in('user_id', [...ids]).limit(500);
+      const INCOME_TYPES = ['daily_income', 'gift', 'bonus', 'referral', 'checkin', 'income', 'daily', 'task'];
       let txTotal = 0;
       (txs || []).forEach((t: any) => {
         const ty = String(t.type || '').toLowerCase();
-        if (['income', 'bonus', 'referral', 'checkin'].includes(ty)) txTotal += Number(t.amount || 0);
+        if (INCOME_TYPES.includes(ty)) txTotal += Number(t.amount || 0);
       });
-      // Product daily income already paid via claim_daily_income is in txs, if not, add from local cumulative
-      const localCum = Number(getCurrentUser()?.cumulativeIncome || 0);
-      const total = Math.max(txTotal, localCum, refComm);
-      // If txs is empty but local has value, use local + referral
-      setCumulativeIncome(txTotal > 0 ? txTotal : localCum + refComm);
+
+      // DB cumulative is source of truth (13800). txTotal should match it. Use max to be safe.
+      const total = Math.max(dbCumulative, txTotal);
+      setCumulativeIncome(total);
+      // Keep local + state in sync so Home never shows stale 0 again
+      setCurrentUser((prev: any) => prev ? { ...prev, cumulativeIncome: total } : prev);
+      try {
+        const cur = getCurrentUser();
+        if (cur) {
+          const updated = { ...cur, cumulativeIncome: total };
+          localStorage.setItem('legend_user', JSON.stringify(updated));
+          localStorage.setItem('currentUser', JSON.stringify(updated));
+        }
+      } catch {}
     } catch (e) { console.error('loadEarnings failed', e); }
   };
 
@@ -297,4 +318,4 @@ export default function HomePage() {
       <div className="h-4" />
     </AppLayout>
   );
-                                      }
+                                       }
