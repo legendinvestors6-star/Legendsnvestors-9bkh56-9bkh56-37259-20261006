@@ -37,8 +37,6 @@ export default function WithdrawPage() {
       if (!userId && !rawUser?.phone) { navigate('/login'); return; }
       const phone = rawUser?.phone || rawUser?.phone_number || '';
 
-      // FIX: Resolve BOTH ids - users.id and platform_users.id - by phone
-      // Products could be saved under either one
       let ids: string[] = [];
       if (userId) ids.push(userId);
 
@@ -49,7 +47,6 @@ export default function WithdrawPage() {
             supabase.from('users').select('*').eq('phone', phone).maybeSingle(),
             supabase.from('platform_users').select('*').eq('phone', phone).maybeSingle(),
           ]);
-          // Prefer users row for balance (that's what Profile uses)
           if (u1.data) user = { ...u1.data, balance: Number(u1.data.balance), bankCard: rawUser?.bankCard || u1.data.bankCard || u1.data.bank_card || null, id: u1.data.id, phone };
           else if (u2.data) user = { ...u2.data, balance: Number(u2.data.wallet_balance ?? u2.data.balance ?? 0), bankCard: rawUser?.bankCard || u2.data.bankCard || u2.data.bank_card || null, id: u2.data.id, phone };
           if (u1.data?.id) ids.push(String(u1.data.id));
@@ -63,7 +60,6 @@ export default function WithdrawPage() {
       ids = [...new Set(ids.filter(Boolean))];
       setCurrentUser(user || { id: userId, balance: 0, bankCard: rawUser?.bankCard, phone });
 
-      // FIX: Query products by ALL possible user_ids, not just one
       try {
         if (ids.length > 0) {
           const { data: products, error } = await supabase.from('user_products').select('*').in('user_id', ids);
@@ -85,7 +81,6 @@ export default function WithdrawPage() {
 
   if (!currentUser) return null;
 
-  // FIX: case-insensitive, handles 'active' / 'Active' / 'ACTIVE'
   const hasActiveProduct = userProducts.some((p) => String(p.status || '').toLowerCase() === 'active');
   const numAmount = parseInt(amount) || 0;
   const fee = Math.floor(numAmount * WITHDRAWAL_FEE_RATE);
@@ -117,7 +112,8 @@ export default function WithdrawPage() {
     try {
       const orderId = Math.random().toString(36).slice(2, 11) + Date.now().toString(36);
 
-      // 1. Create withdraw order in Supabase so ADMIN CAN SEE IT!
+      // 1. Create withdraw order ONLY - DO NOT DEDUCT BALANCE HERE
+      // Balance will be deducted ONLY when Admin clicks Approve
       const { error: orderError } = await supabase.from('withdraw_orders').insert({
         id: orderId,
         user_id: currentUser.id,
@@ -136,41 +132,27 @@ export default function WithdrawPage() {
         return;
       }
 
-      // 2. Deduct balance from BOTH tables so it stays deducted everywhere
-      const newBalance = currentUser.balance - numAmount;
-
-      if (currentUser.phone) {
-        await supabase.from('users').update({ balance: newBalance }).eq('phone', currentUser.phone);
-        await supabase.from('platform_users').update({ balance: newBalance, wallet_balance: newBalance }).eq('phone', currentUser.phone);
-      } else {
-        await supabase.from('users').update({ balance: newBalance }).eq('id', currentUser.id);
-      }
-
-      // Update localStorage legend_user too
-      try {
-        const raw = localStorage.getItem('legend_user');
-        if (raw) {
-          const u = JSON.parse(raw);
-          u.balance = newBalance;
-          localStorage.setItem('legend_user', JSON.stringify(u));
-        }
-      } catch {}
-
-      // Also save to localStorage backup for WithdrawStatus page
+      // 2. Save to localStorage backup for History page - NO balance change
       const localOrders = JSON.parse(localStorage.getItem('legend_withdraw_orders') || '[]');
       localOrders.unshift({
         id: orderId,
         userId: currentUser.id,
+        user_id: currentUser.id,
+        phone_number: currentUser.phone || '',
+        phone: currentUser.phone || '',
         amount: numAmount,
         receivedAmount: received,
+        received_amount: received,
         fee,
         bankCard: currentUser.bankCard,
+        bank_card: currentUser.bankCard,
         status: 'pending',
-        createdAt: new Date().toISOString()
+        createdAt: new Date().toISOString(),
+        created_at: new Date().toISOString()
       });
       localStorage.setItem('legend_withdraw_orders', JSON.stringify(localOrders));
 
-      toast.success('Withdrawal submitted! Admin will see it now');
+      toast.success('Withdrawal submitted! Waiting for admin approval. Balance will be deducted after approval.');
       navigate('/records');
     } catch (error: any) {
       toast.error(error?.message || 'Withdrawal failed');
@@ -239,9 +221,10 @@ export default function WithdrawPage() {
             <p>2. The withdrawal fee is {(WITHDRAWAL_FEE_RATE * 100).toFixed(0)}% of the withdrawal amount.</p>
             <p>3. You can make a withdrawal at any time; funds will be credited within 4 to 24 hours.</p>
             <p>4. You must have at least one <strong className="text-[#c9a84c]">active product</strong> to enable the withdrawal function.</p>
+            <p>5. Balance will be deducted only after Admin approves your withdrawal.</p>
           </div>
         </div>
       </div>
     </div>
   );
-                                                               }
+        }
