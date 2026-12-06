@@ -175,6 +175,7 @@ export default function AdminPage() {
   const [allReferrals, setAllReferrals] = useState<any[]>([]);
   const [openTeam, setOpenTeam] = useState<Record<string, boolean>>({});
   const [giftCodes, setGiftCodes] = useState<GiftCodeRow[]>([]);
+  const [processingWithdrawId, setProcessingWithdrawId] = useState<string | null>(null);
 
   const [adjustUser, setAdjustUser] = useState<AdminUser | null>(null);
   const [adjustType, setAdjustType] = useState<'ADD' | 'DEDUCT'>('ADD');
@@ -241,7 +242,10 @@ export default function AdminPage() {
     id: String(order.id),
     userId: String(order.user_id || ''),
     amount: Number(order.amount || 0),
+    fee: Number(order.fee || 0),
+    received_amount: Number(order.received_amount || order.amount || 0),
     phoneNumber: String(order.phone_number || ''),
+    bank_card: order.bank_card || null,
     status: String(order.status || 'pending'),
     createdAt: order.created_at,
     source: 'SUPABASE',
@@ -349,15 +353,80 @@ export default function AdminPage() {
     setRefresh((value) => value + 1);
   };
 
+  // ✅ FIXED: Approve deducts balance, Reject does NOT deduct
   const handleWithdrawalDecision = async (order: (typeof withdrawOrders)[number], decision: 'approve' | 'reject') => {
+    if (processingWithdrawId) return;
     const nextStatus = decision === 'approve' ? 'approved' : 'rejected';
-    const { error } = await supabase.from('withdraw_orders').update({ status: nextStatus }).eq('id', order.id).eq('status', 'pending');
-    if (error) { toast.error('Could not update withdrawal.'); return; }
-    toast.success(decision === 'approve' ? 'Withdrawal approved.' : 'Withdrawal rejected.');
-    setRefresh((value) => value + 1);
+    if (!window.confirm(`${decision === 'approve' ? 'Approve' : 'Reject'} withdrawal of ${formatUGX(order.amount)} for ${order.phoneNumber || order.userId}?${decision === 'approve' ? '\n\nBalance will be DEDUCTED now.' : '\n\nBalance will NOT be deducted.'}`)) return;
+
+    setProcessingWithdrawId(order.id);
+    try {
+      if (decision === 'reject') {
+        const { error } = await supabase.from('withdraw_orders').update({ status: 'rejected' }).eq('id', order.id).eq('status', 'pending');
+        if (error) throw error;
+        toast.success('Withdrawal rejected. Balance NOT deducted.');
+        setRefresh((v) => v + 1);
+        return;
+      }
+
+      // APPROVE: 1. Fetch fresh order (prevent double-approve)
+      const { data: freshOrder, error: fetchError } = await supabase.from('withdraw_orders').select('*').eq('id', order.id).maybeSingle();
+      if (fetchError) throw fetchError;
+      if (!freshOrder || String(freshOrder.status).toLowerCase() !== 'pending') {
+        toast.error('This order was already processed.');
+        setRefresh((v) => v + 1);
+        return;
+      }
+
+      // 2. Fetch fresh user balance by id, fallback to phone
+      let userRow: any = null;
+      const { data: puById } = await supabase.from('platform_users').select('*').eq('id', order.userId).maybeSingle();
+      if (puById) userRow = puById;
+      else if (order.phoneNumber) {
+        const { data: puByPhone } = await supabase.from('platform_users').select('*').eq('phone', order.phoneNumber).maybeSingle();
+        if (puByPhone) userRow = puByPhone;
+      }
+      if (!userRow && order.phoneNumber) {
+        const { data: uByPhone } = await supabase.from('users').select('*').eq('phone', order.phoneNumber).maybeSingle();
+        if (uByPhone) userRow = uByPhone;
+      }
+      if (!userRow) {
+        toast.error('User not found - cannot deduct balance.');
+        return;
+      }
+
+      const currentBalance = Number(userRow.wallet_balance ?? userRow.balance ?? 0);
+      if (currentBalance < Number(order.amount)) {
+        toast.error(`Insufficient balance. User has ${formatUGX(currentBalance)} but withdrawal is ${formatUGX(order.amount)}.`);
+        return;
+      }
+      const newBalance = currentBalance - Number(order.amount);
+
+      // 3. Deduct from BOTH tables (same id + same phone, to keep them in sync)
+      const p1 = await supabase.from('platform_users').update({ wallet_balance: newBalance, balance: newBalance }).eq('id', userRow.id);
+      if (p1.error) throw p1.error;
+      if (userRow.phone) {
+        await supabase.from('platform_users').update({ wallet_balance: newBalance, balance: newBalance }).eq('phone', userRow.phone);
+      }
+      await supabase.from('users').update({ balance: newBalance }).eq('id', userRow.id);
+      if (userRow.phone) {
+        await supabase.from('users').update({ balance: newBalance }).eq('phone', userRow.phone);
+      }
+
+      // 4. Mark order approved ONLY after deduction succeeded
+      const { error: updateError } = await supabase.from('withdraw_orders').update({ status: 'approved' }).eq('id', order.id).eq('status', 'pending');
+      if (updateError) throw updateError;
+
+      toast.success(`Withdrawal approved. ${formatUGX(order.amount)} deducted. New balance: ${formatUGX(newBalance)}`);
+      setRefresh((v) => v + 1);
+    } catch (e: any) {
+      console.error(e);
+      toast.error(e?.message || 'Could not update withdrawal.');
+    } finally {
+      setProcessingWithdrawId(null);
+    }
   };
 
-  // FIXED: Create gift code in DB (gift_codes), not localStorage
   const handleCreateGiftCode = async () => {
     const amount = Number.parseInt(window.prompt('Gift code amount in UGX:') || '', 10);
     if (!Number.isSafeInteger(amount) || amount <= 0) { toast.error('Enter a valid positive amount.'); return; }
@@ -643,21 +712,26 @@ export default function AdminPage() {
             </button>
             {withdrawOrders.map((order) => {
               const user = users.find((item) => item.id === order.userId || item.phone === order.phoneNumber);
+              const isProcessing = processingWithdrawId === order.id;
               return (
                 <div key={`SUPABASE-${order.id}`} className="rounded-2xl p-4" style={{ background: '#111', border: '1px solid #2a2a2a' }}>
                   <div className="flex justify-between gap-3">
                     <div>
                       <p className="text-white font-bold">{formatUGX(order.amount)} • SUPABASE</p>
                       <p className="text-gray-400 text-xs mt-1">{user?.phone || order.userId || 'Unknown user'} • {order.phoneNumber || 'No phone'}</p>
+                      <p className="text-gray-500 text-[10px] mt-1">Fee: {formatUGX(order.fee)} • You send: {formatUGX(order.received_amount)}</p>
+                      <p className="text-gray-600 text-[10px] mt-1">{formatDate(order.createdAt)}</p>
                     </div>
                     <span className="h-fit px-2 py-1 rounded-full text-[10px]" style={getGeneralStatusStyle(order.status)}>{order.status}</span>
                   </div>
                   {order.status === 'pending' && (
                     <div className="grid grid-cols-2 gap-2 mt-3">
-                      <button type="button" onClick={() => void handleWithdrawalDecision(order, 'approve')} className="py-2.5 rounded-xl text-xs font-black text-black" style={{ background: 'linear-gradient(135deg, #c9a84c, #f0c040)' }}>Approve</button>
-                      <button type="button" onClick={() => void handleWithdrawalDecision(order, 'reject')} className="py-2.5 rounded-xl text-xs font-bold text-red-400" style={{ background: 'rgba(239,68,68,0.1)' }}>Reject</button>
+                      <button type="button" disabled={isProcessing} onClick={() => void handleWithdrawalDecision(order, 'approve')} className="py-2.5 rounded-xl text-xs font-black text-black disabled:opacity-50" style={{ background: 'linear-gradient(135deg, #c9a84c, #f0c040)' }}>{isProcessing ? 'Processing...' : 'Approve - Deduct Balance'}</button>
+                      <button type="button" disabled={isProcessing} onClick={() => void handleWithdrawalDecision(order, 'reject')} className="py-2.5 rounded-xl text-xs font-bold text-red-400 disabled:opacity-50" style={{ background: 'rgba(239,68,68,0.1)' }}>{isProcessing ? 'Processing...' : 'Reject - No Deduction'}</button>
                     </div>
                   )}
+                  {order.status === 'approved' && <p className="text-green-400 text-xs mt-3">✅ Approved - balance deducted</p>}
+                  {order.status === 'rejected' && <p className="text-red-400 text-xs mt-3">❌ Rejected - balance NOT deducted</p>}
                 </div>
               );
             })}
@@ -803,4 +877,4 @@ function StatCard({ icon, iconBg, label, value, valueColor }: { icon: React.Reac
       <p className="font-black text-sm mt-1" style={{ color: valueColor }}>{value}</p>
     </div>
   );
-      }
+            }
