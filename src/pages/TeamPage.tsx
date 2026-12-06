@@ -30,14 +30,67 @@ export default function TeamPage() {
   const [copied, setCopied] = useState(false);
   const [team, setTeam] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
+  const [teamDeposit, setTeamDeposit] = useState(0);
+  const [commissions, setCommissions] = useState({ level1: 0, level2: 0, level3: 0 });
 
   useEffect(() => {
     if (!currentUser) { navigate('/login'); return; }
     const load = async () => {
-      // FIX: use get_team_stats, NOT from('users')
       const { data, error } = await supabase.rpc('get_team_stats', { p_phone: currentUser.phone });
       if (error) console.error(error);
-      if (data) setTeam(data);
+      const members = data || [];
+      setTeam(members);
+
+      // ✅ FIX: Calculate real Team Deposit + Commission from team members' deposits
+      if (members.length > 0) {
+        const memberIds = members.map((m: any) => String(m.member_id || m.id)).filter(Boolean);
+        const memberPhones = members.map((m: any) => m.member_phone).filter(Boolean);
+
+        // Get all deposits for team members - by id AND by phone (same id mismatch problem)
+        const [byId, byPhone] = await Promise.all([
+          supabase.from('investment_packages').select('user_id, amount, status, phone_number').in('user_id', memberIds).limit(500),
+          memberPhones.length ? supabase.from('investment_packages').select('user_id, amount, status, phone_number').in('phone_number', memberPhones).limit(500) : { data: [] as any[] },
+        ]);
+
+        const allDeposits: any[] = [...(byId.data || []), ...(byPhone.data || [])];
+        // Dedupe by id if table has id, else by user+amount+status
+        const seen = new Set();
+        const uniqueDeposits = allDeposits.filter((d: any) => {
+          const key = d.id ? String(d.id) : `${d.user_id}-${d.amount}-${d.status}`;
+          if (seen.has(key)) return false;
+          seen.add(key); return true;
+        });
+
+        // Only count completed/approved deposits
+        const completed = uniqueDeposits.filter((d: any) => ['completed','approved','paid','successful','submitted'].includes(String(d.status||'').toLowerCase()));
+
+        // Map member_id -> level
+        const levelById = new Map<string, number>();
+        const levelByPhone = new Map<string, number>();
+        members.forEach((m: any) => {
+          if (m.member_id) levelById.set(String(m.member_id), Number(m.level));
+          if (m.member_phone) levelByPhone.set(String(m.member_phone), Number(m.level));
+        });
+
+        let depL1 = 0, depL2 = 0, depL3 = 0;
+        completed.forEach((d: any) => {
+          const amt = Number(d.amount || 0);
+          let lvl = levelById.get(String(d.user_id));
+          if (!lvl && d.phone_number) lvl = levelByPhone.get(String(d.phone_number));
+          if (lvl === 1) depL1 += amt;
+          else if (lvl === 2) depL2 += amt;
+          else if (lvl === 3) depL3 += amt;
+        });
+
+        const totalDep = depL1 + depL2 + depL3;
+        setTeamDeposit(totalDep);
+        // ✅ Real commissions: L1 27%, L2 2%, L3 1%
+        setCommissions({
+          level1: Math.floor(depL1 * 0.27),
+          level2: Math.floor(depL2 * 0.02),
+          level3: Math.floor(depL3 * 0.01),
+        });
+      }
       setLoading(false);
     };
     load();
@@ -45,11 +98,11 @@ export default function TeamPage() {
 
   if (!currentUser) return <div className="min-h-screen bg-black text-white flex items-center justify-center">Loading...</div>;
 
-  // FIX: filter by level from the function, not by referred_by === code
-  const level1 = team.filter((m: any) => m.level === 1);
-  const level2 = team.filter((m: any) => m.level === 2);
-  const level3 = team.filter((m: any) => m.level === 3);
+  const level1 = team.filter((m: any) => Number(m.level) === 1);
+  const level2 = team.filter((m: any) => Number(m.level) === 2);
+  const level3 = team.filter((m: any) => Number(m.level) === 3);
   const totalTeam = team.length;
+  const totalCommission = commissions.level1 + commissions.level2 + commissions.level3;
   const referralUrl = `${window.location.origin}/register?ref=${currentUser.referralCode || ''}`;
 
   const copy = () => {
@@ -58,8 +111,6 @@ export default function TeamPage() {
     toast.success('Invite link copied!');
     setTimeout(() => setCopied(false), 2000);
   };
-
-  const commissions = { level1: 0, level2: 0, level3: 0 };
 
   const levels = [
     { level: 1, members: level1.length, rate: '27%', commission: commissions.level1 },
@@ -74,7 +125,7 @@ export default function TeamPage() {
       <div className="px-4 space-y-2 mb-4">
         <h3 className="text-white font-semibold text-sm">{title} ({members.length})</h3>
         {members.map((member: any) => (
-          <div key={member.member_id} className="rounded-xl p-3 flex items-center justify-between" style={{ background: '#151515', border: '1px solid #2a2a2a' }}>
+          <div key={member.member_id || member.member_phone} className="rounded-xl p-3 flex items-center justify-between" style={{ background: '#151515', border: '1px solid #2a2a2a' }}>
             <div>
               <p className="text-white text-sm font-medium">{member.member_name || member.member_phone}</p>
               <p className="text-gray-500 text-xs">{member.joined_at ? new Date(member.joined_at).toLocaleDateString() : ''} - {member.member_phone}</p>
@@ -103,11 +154,11 @@ export default function TeamPage() {
         </div>
         <div className="flex justify-between items-center pt-3" style={{ borderTop: '1px solid rgba(201,168,76,0.2)' }}>
           <div>
-            <p className="text-3xl font-black text-[#c9a84c]">{formatUGX(0)}</p>
+            <p className="text-3xl font-black text-[#c9a84c]">{formatUGX(teamDeposit)}</p>
             <p className="text-gray-500 text-xs mt-0.5">Team Deposit</p>
           </div>
           <div className="text-right">
-            <p className="text-xl font-black text-[#c9a84c]">{formatUGX(0)}</p>
+            <p className="text-xl font-black text-[#c9a84c]">{formatUGX(totalCommission)}</p>
             <p className="text-gray-500 text-xs mt-0.5">Total Commission</p>
           </div>
         </div>
@@ -181,4 +232,4 @@ export default function TeamPage() {
       <div className="h-4" />
     </AppLayout>
   );
-                             }
+          }
