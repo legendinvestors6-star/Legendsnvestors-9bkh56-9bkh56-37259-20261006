@@ -120,6 +120,9 @@ export default function ProfilePage() {
           }
         }
 
+        // FIXED: was only t.type === 'income' which matches 0 rows.
+        // Real types in DB: daily_income, gift, bonus, referral, checkin
+        const INCOME_TYPES = ['daily_income', 'gift', 'bonus', 'referral', 'checkin', 'income', 'daily', 'task'];
         const days: { date: string; label: string; amount: number }[] = [];
         for (let i = 6; i >= 0; i--) {
           const d = new Date();
@@ -127,7 +130,7 @@ export default function ProfilePage() {
           const dateStr = d.toDateString();
           const label = i === 0 ? 'Today' : d.toLocaleDateString('en-US', { weekday: 'short' });
           const amount = txs
-            .filter((t: any) => t.type === 'income' && new Date(t.created_at || t.createdAt).toDateString() === dateStr)
+            .filter((t: any) => INCOME_TYPES.includes(String(t.type || '').toLowerCase()) && new Date(t.created_at || t.createdAt).toDateString() === dateStr)
             .reduce((s: number, t: any) => s + Number(t.amount || 0), 0);
           days.push({ date: dateStr, label, amount });
         }
