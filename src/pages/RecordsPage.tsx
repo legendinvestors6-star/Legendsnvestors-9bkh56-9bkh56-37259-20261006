@@ -60,14 +60,15 @@ export default function RecordsPage() {
       if (!userId) userId = uniqueIds[0];
       const myPhoneNorm = normalizeUG(phone);
 
-      // 1. All source tables in parallel
-      const [txRes, rechargeRes, withdrawRes, productsRes, giftsRes, referralsRes] = await Promise.all([
+      // 1. All source tables
+      const [txRes, rechargeRes, withdrawRes, productsRes, giftsRes, teamRes] = await Promise.all([
         supabase.from('transactions').select('*').in('user_id', uniqueIds).order('created_at', { ascending: false }).limit(500),
         supabase.from('investment_packages').select('*').in('user_id', uniqueIds).order('created_at', { ascending: false }).limit(500),
         supabase.from('withdraw_orders').select('*').in('user_id', uniqueIds).order('created_at', { ascending: false }).limit(500),
         supabase.from('user_products').select('*').in('user_id', uniqueIds).order('purchase_date', { ascending: false }).limit(500),
         supabase.from('gift_codes').select('*').order('created_at', { ascending: false }).limit(500),
-        supabase.rpc('get_admin_referrals'),
+        // ✅ FIX: Use get_team_stats (your team), NOT get_admin_referrals
+        supabase.rpc('get_team_stats', { p_phone: phone }),
       ]);
 
       let recharges: any[] = rechargeRes.data || [];
@@ -75,7 +76,7 @@ export default function RecordsPage() {
       let txs: any[] = txRes.data || [];
       const myProducts: any[] = productsRes.data || [];
       const allGifts: any[] = giftsRes.data || [];
-      const allReferrals: any[] = referralsRes.data || [];
+      const team: any[] = teamRes.data || [];
 
       // 2. Phone fallback for recharge + withdraw
       if (myPhoneNorm) {
@@ -106,27 +107,61 @@ export default function RecordsPage() {
         });
       } catch {}
 
-      // 3. Build Bonus from gift_codes YOU redeemed
+      // 3. Bonus - gift_codes YOU redeemed - NO PRODUCT NEEDED ✅
       const myGifts = allGifts.filter((g: any) => {
         const used = String(g.used_by || '');
         return used === String(userId) || uniqueIds.includes(used) || normalizeUG(used) === myPhoneNorm || used === phone;
       });
 
-      // 4. Build Referral from get_admin_referrals where YOU are inviter
-      const myReferrals = allReferrals.filter((r: any) => {
-        return String(r.inviter_phone || '') === phone ||
-               normalizeUG(r.inviter_phone || '') === myPhoneNorm ||
-               String(r.inviter_code || '').toUpperCase() === String(myCode || '').toUpperCase();
-      });
+      // 4. ✅ CORRECT REFERRAL RULE: Only when invited friend BUYS a product
+      // Friend registers via link + logs in + buys product -> you earn
+      // Friend only registers / deposits -> NO entry, NO commission
+      let referralEntries: any[] = [];
+      let teamProductCount = 0;
+      if (team.length > 0) {
+        const memberIds = team.map((m: any) => String(m.member_id || m.id)).filter(Boolean);
+        const memberPhones = team.map((m: any) => m.member_phone).filter(Boolean);
+        const memberById = new Map<string, any>();
+        const memberByPhone = new Map<string, any>();
+        team.forEach((m: any) => {
+          if (m.member_id) memberById.set(String(m.member_id), m);
+          if (m.member_phone) memberByPhone.set(String(m.member_phone), m);
+        });
 
-      // 5. Build Income from user_products - daily income per day since purchase
+        const [teamProdById, teamProdByPhone] = await Promise.all([
+          supabase.from('user_products').select('id,user_id,product_name,price,purchase_price,amount,phone_number,purchase_date,created_at').in('user_id', memberIds).limit(500),
+          memberPhones.length ? supabase.from('user_products').select('id,user_id,product_name,price,purchase_price,amount,phone_number,purchase_date,created_at').in('phone_number', memberPhones).limit(500) : { data: [] as any[] },
+        ]);
+        const allTeamProds = [...(teamProdById.data || []), ...(teamProdByPhone.data || [])];
+        const seen = new Set();
+        const uniqueTeamProds = allTeamProds.filter((p: any) => {
+          const key = p.id ? String(p.id) : `${p.user_id}-${p.price || p.amount}-${p.purchase_date}`;
+          if (seen.has(key)) return false; seen.add(key); return true;
+        });
+        teamProductCount = uniqueTeamProds.length;
+
+        const RATES: Record<number, number> = { 1: 0.27, 2: 0.02, 3: 0.01 };
+        referralEntries = uniqueTeamProds.map((p: any) => {
+          const price = Number(p.price || p.purchase_price || p.amount || 0);
+          let member = memberById.get(String(p.user_id));
+          if (!member && p.phone_number) member = memberByPhone.get(String(p.phone_number));
+          const lvl = Number(member?.level || 1);
+          const comm = Math.floor(price * (RATES[lvl] || 0));
+          return {
+            id: `referral-${p.id}`, type: 'referral', amount: comm,
+            description: `Referral L${lvl} - ${member?.member_name || member?.member_phone || p.phone_number} bought ${p.product_name || 'Product'} (${formatUGX(price)})`,
+            status: 'completed', createdAt: p.purchase_date || p.created_at,
+          };
+        });
+      }
+
+      // 5. Income from YOUR products - daily income per day since purchase
       const incomeEntries: any[] = [];
       myProducts.forEach((p: any) => {
         const daily = Number(p.daily_income || p.dailyIncome || 0);
         if (!daily) return;
         const start = new Date(p.purchase_date || p.created_at || Date.now());
         const days = Math.max(1, Math.floor((Date.now() - start.getTime()) / 86400000) + 1);
-        // Show 1 entry per day, capped at 30 so list is not huge
         for (let d = 0; d < Math.min(days, 30); d++) {
           const date = new Date(start.getTime() + d * 86400000);
           incomeEntries.push({
@@ -140,14 +175,13 @@ export default function RecordsPage() {
       setDebug({
         tx: txs.length, recharge: recharges.length, withdraw: withdraws.length,
         products: myProducts.length, incomeEntries: incomeEntries.length,
-        gifts: myGifts.length, referrals: myReferrals.length,
+        gifts: myGifts.length, team: team.length, teamProducts: teamProductCount, referrals: referralEntries.length,
         phone, norm: myPhoneNorm, code: myCode,
       });
 
       const merged = [
         ...txs.map((t: any) => ({
           id: String(t.id),
-          // Map raw tx types to tabs: bonus stays bonus, referral stays referral, else income
           type: ['bonus','referral','income','checkin'].includes(String(t.type||'').toLowerCase()) ? String(t.type).toLowerCase() : 'income',
           amount: Number(t.amount),
           description: t.description || t.type, status: t.status || 'completed', createdAt: t.created_at,
@@ -164,19 +198,14 @@ export default function RecordsPage() {
           return { id: `withdraw-${w.id}`, type: 'withdraw', amount: -Math.abs(Number(w.amount)), description: `Withdraw to ${w.bank || w.bank_card?.bank || w.phone_number || 'account'} - ${s}${normStatus === 'completed' ? ' (Balance deducted)' : normStatus === 'rejected' ? ' (Balance NOT deducted)' : ''}`, status: normStatus, createdAt: w.created_at };
         }),
         ...incomeEntries,
-        // Bonus from gift codes
+        // Bonus - no product needed
         ...myGifts.map((g: any) => ({
           id: `bonus-${g.id}`, type: 'bonus', amount: Number(g.amount),
           description: `Redeem Code Bonus - ${g.code}`,
           status: 'completed', createdAt: g.used_at || g.created_at,
         })),
-        // Referral commission - estimate: if your referral rows have commission, use it, else show as referral entry
-        ...myReferrals.map((r: any, i: number) => ({
-          id: `referral-${r.new_user_phone || i}-${i}`, type: 'referral',
-          amount: Number(r.commission || r.referral_earnings || r.amount || 0),
-          description: `Referral - ${r.new_user_name || r.new_user_phone} joined (L${r.level || 1})`,
-          status: 'completed', createdAt: r.joined_at || r.created_at || new Date().toISOString(),
-        })),
+        // Referral - ONLY if friend bought product
+        ...referralEntries,
       ].sort((a,b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
 
       setTransactions(merged);
@@ -237,7 +266,7 @@ export default function RecordsPage() {
         {filtered.length === 0 ? (
           <div className="rounded-2xl p-10 text-center mt-4" style={{ background: '#151515' }}>
             <p className="text-gray-600 text-sm">No records found</p>
-            {debug && <p className="text-gray-500 text-[10px] mt-2">Tx:{debug.tx} | Recharge:{debug.recharge} | Withdraw:{debug.withdraw} | Products:{debug.products} | Income:{debug.incomeEntries} | Bonus:{debug.gifts} | Referral:{debug.referrals} | Phone:{debug.phone}</p>}
+            {debug && <p className="text-gray-500 text-[10px] mt-2">Tx:{debug.tx} | Recharge:{debug.recharge} | Withdraw:{debug.withdraw} | Products:{debug.products} | Income:{debug.incomeEntries} | Bonus:{debug.gifts} | Team:{debug.team} | TeamProducts:{debug.teamProducts} | Referral:{debug.referrals} | Phone:{debug.phone}</p>}
           </div>
         ) : (
           filtered.map(tx => (
@@ -252,4 +281,4 @@ export default function RecordsPage() {
       </div>
     </div>
   );
-                         }
+                                  }
