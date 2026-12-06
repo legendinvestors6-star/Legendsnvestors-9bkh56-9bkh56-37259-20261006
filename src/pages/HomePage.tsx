@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { CreditCard, ArrowDownToLine, Calendar, CheckSquare, ChevronRight, Bell, Clock, TrendingUp } from 'lucide-react';
+import { CreditCard, ArrowDownToLine, Calendar, CheckSquare, ChevronRight, Bell, Clock, TrendingUp, Users } from 'lucide-react';
 import AppLayout from '@/components/layout/AppLayout';
 import MessageNotification from '@/components/features/MessageNotification';
 import { getCurrentUser, getUserProducts, getNextPayoutMs, formatUGX, getFreshBalanceFromSupabase } from '@/lib/storage';
@@ -25,12 +25,22 @@ function formatCountdown(ms: number): string {
   return `${h}:${m}:${s}`;
 }
 
+function normalizeUG(p: string): string {
+  let s = String(p || '').replace(/\D/g, '');
+  if (s.startsWith('256')) s = s.slice(3);
+  if (s.startsWith('0')) s = s.slice(1);
+  return s;
+}
+
 export default function HomePage() {
   const navigate = useNavigate();
   const [showNotification, setShowNotification] = useState(false);
   const [currentUser, setCurrentUser] = useState(getCurrentUser());
   const [userProducts, setUserProducts] = useState<any[]>([]);
   const [nextPayoutMs, setNextPayoutMs] = useState(0);
+  const [referralCommission, setReferralCommission] = useState(0);
+  const [teamCount, setTeamCount] = useState(0);
+  const [cumulativeIncome, setCumulativeIncome] = useState(0);
   const prevBalanceRef = useRef<number | null>(null);
 
   const syncBalance = async (userId: string, phone: string) => {
@@ -38,7 +48,7 @@ export default function HomePage() {
       const cur = getCurrentUser();
       if (!cur) return null;
       const fresh = await getFreshBalanceFromSupabase(userId, phone);
-      if (fresh !== null && fresh !== Number(cur.balance||0)) {
+      if (fresh !== null && fresh !== Number(cur.balance || 0)) {
         const raw = localStorage.getItem('legend_user');
         if (raw) {
           const obj = JSON.parse(raw);
@@ -48,13 +58,59 @@ export default function HomePage() {
         }
         try {
           const users = JSON.parse(localStorage.getItem('legend_users') || '[]');
-          const idx = users.findIndex((u:any) => u.id === userId || u.phone === phone);
+          const idx = users.findIndex((u: any) => u.id === userId || u.phone === phone);
           if (idx !== -1) { users[idx].balance = fresh; localStorage.setItem('legend_users', JSON.stringify(users)); }
         } catch {}
         return fresh;
       }
     } catch (e) { console.error('Sync failed', e); }
     return null;
+  };
+
+  // ✅ FIX: Calculate REAL cumulative + referral commission from DB
+  // Cumulative = Daily Income (from products) + Referral (friend buys product) + Task Rewards + Gift Bonus
+  const loadEarnings = async (userId: string, phone: string) => {
+    try {
+      // 1. Team + Referral commission (same rule as TeamPage / Records)
+      const { data: team } = await supabase.rpc('get_team_stats', { p_phone: phone });
+      const members = team || [];
+      setTeamCount(members.length);
+      let refComm = 0;
+      if (members.length > 0) {
+        const mIds = members.map((m: any) => String(m.member_id || m.id)).filter(Boolean);
+        const mPhones = members.map((m: any) => m.member_phone).filter(Boolean);
+        const [byId, byPhone] = await Promise.all([
+          supabase.from('user_products').select('user_id,price,purchase_price,amount,phone_number').in('user_id', mIds).limit(500),
+          mPhones.length ? supabase.from('user_products').select('user_id,price,purchase_price,amount,phone_number').in('phone_number', mPhones).limit(500) : { data: [] as any[] },
+        ]);
+        const all = [...(byId.data || []), ...(byPhone.data || [])];
+        const seen = new Set();
+        const uniq = all.filter((p: any) => { const k = `${p.user_id}-${p.price}-${p.phone_number}`; if (seen.has(k)) return false; seen.add(k); return true; });
+        const levelById = new Map(members.map((m: any) => [String(m.member_id), Number(m.level)]));
+        const levelByPhone = new Map(members.map((m: any) => [String(m.member_phone), Number(m.level)]));
+        const RATES: Record<number, number> = { 1: 0.27, 2: 0.02, 3: 0.01 };
+        uniq.forEach((p: any) => {
+          const amt = Number(p.price || p.purchase_price || p.amount || 0);
+          let lvl = levelById.get(String(p.user_id));
+          if (!lvl && p.phone_number) lvl = levelByPhone.get(String(p.phone_number));
+          if (lvl) refComm += Math.floor(amt * (RATES[lvl] || 0));
+        });
+      }
+      setReferralCommission(refComm);
+
+      // 2. Cumulative from transactions (bonus + referral + income) + product income
+      const { data: txs } = await supabase.from('transactions').select('type,amount').in('user_id', [userId]).limit(500);
+      let txTotal = 0;
+      (txs || []).forEach((t: any) => {
+        const ty = String(t.type || '').toLowerCase();
+        if (['income', 'bonus', 'referral', 'checkin'].includes(ty)) txTotal += Number(t.amount || 0);
+      });
+      // Product daily income already paid via claim_daily_income is in txs, if not, add from local cumulative
+      const localCum = Number(getCurrentUser()?.cumulativeIncome || 0);
+      const total = Math.max(txTotal, localCum, refComm);
+      // If txs is empty but local has value, use local + referral
+      setCumulativeIncome(txTotal > 0 ? txTotal : localCum + refComm);
+    } catch (e) { console.error('loadEarnings failed', e); }
   };
 
   useEffect(() => {
@@ -67,16 +123,15 @@ export default function HomePage() {
       let user = getCurrentUser();
       if (!user) { navigate('/login'); return; }
       const syncedBal = await syncBalance(user.id, user.phone);
-      if (syncedBal !== null) {
-        user = { ...user, balance: syncedBal };
-      }
+      if (syncedBal !== null) user = { ...user, balance: syncedBal };
       if (prevBalanceRef.current === null) prevBalanceRef.current = user.balance;
       setCurrentUser(user);
+      await loadEarnings(user.id, user.phone);
       try {
         const products = getUserProducts(user.id);
         setUserProducts(products);
 
-        // ===== FIX 1: SYNC local products to DB so DB can pay them =====
+        // SYNC local products to DB
         const localProducts = JSON.parse(localStorage.getItem('legend_user_products') || '[]')
           .filter((p: any) => (p.userId === user.id || p.user_id === user.id) && p.status === 'active');
         for (const p of localProducts) {
@@ -98,12 +153,11 @@ export default function HomePage() {
           } catch (e) { console.error('Product sync failed', e); }
         }
 
-        // ===== FIX 2: CLAIM daily income from DB =====
+        // CLAIM daily income from DB
         const { data, error } = await supabase.rpc('claim_daily_income', { p_user_id: user.id });
         if (error) console.error('claim_daily_income error', error);
         if (!error && data?.credited > 0) {
           toast.success(`Daily income credited: +${formatUGX(data.credited)}`, { duration: 6000, icon: '💰' });
-          // Re-sync from DB - don't manually add, DB already paid. Fetch fresh balance.
           const freshBal = await getFreshBalanceFromSupabase(user.id, user.phone);
           const freshUser = getCurrentUser();
           const updated = {
@@ -113,7 +167,7 @@ export default function HomePage() {
           };
           localStorage.setItem('legend_user', JSON.stringify(updated));
           setCurrentUser(updated);
-          // Update lastIncomeAt locally so countdown restarts
+          setCumulativeIncome(prev => prev + data.credited);
           const allLocal = JSON.parse(localStorage.getItem('legend_user_products') || '[]');
           const updatedLocal = allLocal.map((p: any) => (p.userId === user.id ? { ...p, lastIncomeAt: new Date().toISOString() } : p));
           localStorage.setItem('legend_user_products', JSON.stringify(updatedLocal));
@@ -127,6 +181,7 @@ export default function HomePage() {
     load();
     const interval = setInterval(() => { const u = getCurrentUser(); if (u) syncBalance(u.id, u.phone); }, 3000);
     return () => clearInterval(interval);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [navigate]);
 
   useEffect(() => {
@@ -139,7 +194,7 @@ export default function HomePage() {
   if (!currentUser) return null;
 
   const activeProducts = userProducts.filter((p: any) => p.status === 'active');
-  const dailyTotal = activeProducts.reduce((sum, up: any) => { const def = PRODUCTS.find((p) => p.id === up.productId); return sum + (def?.dailyIncome || 0); }, 0);
+  const dailyTotal = activeProducts.reduce((sum, up: any) => { const def = PRODUCTS.find((p) => p.id === up.productId); return sum + (def?.dailyIncome || up.dailyIncome || up.daily_income || 0); }, 0);
 
   const quickActions = [
     { icon: CreditCard, label: 'Recharge', path: '/recharge', color: '#c9a84c' },
@@ -178,11 +233,26 @@ export default function HomePage() {
         </div>
       )}
 
+      {/* ✅ NEW: Referral / Team summary - same rule as TeamPage */}
+      <div onClick={() => navigate('/team')} className="mx-4 mt-3 rounded-2xl p-4 flex items-center justify-between cursor-pointer" style={{ background: '#151515', border: '1px solid #2a2a2a' }}>
+        <div className="flex items-center gap-3">
+          <div className="w-10 h-10 rounded-xl flex items-center justify-center gold-gradient"><Users size={17} className="text-black" /></div>
+          <div>
+            <p className="text-white text-sm font-bold">My Team - {teamCount} members</p>
+            <p className="text-gray-500 text-[11px]">Referral commission only when friend buys a product</p>
+          </div>
+        </div>
+        <div className="text-right">
+          <p className="text-[#c9a84c] font-black text-sm">{formatUGX(referralCommission)}</p>
+          <p className="text-gray-500 text-[10px] flex items-center justify-end gap-0.5">View <ChevronRight size={10} /></p>
+        </div>
+      </div>
+
       <div className="mx-4 mt-3 rounded-2xl p-4" style={{ background: '#151515', border: '1px solid #2a2a2a' }}>
         <div className="grid grid-cols-3 gap-2 mb-4">
           {[
             { label: 'My Balance', value: formatUGX(currentUser.balance), img: 'https://images.unsplash.com/photo-1503376780353-7e6692767b70?w=120&h=80&fit=crop', path: '/records' },
-            { label: 'Cumulative Income', value: formatUGX(currentUser.cumulativeIncome), img: 'https://images.unsplash.com/photo-1494976388531-d1058494cdd8?w=120&h=80&fit=crop', path: '/records' },
+            { label: 'Cumulative Income', value: formatUGX(cumulativeIncome || currentUser.cumulativeIncome || 0), img: 'https://images.unsplash.com/photo-1494976388531-d1058494cdd8?w=120&h=80&fit=crop', path: '/records' },
             { label: 'Customer Service >', value: '', img: 'https://images.unsplash.com/photo-1544636331-e26879cd4d9b?w=120&h=80&fit=crop', path: '/customer-service', isService: true },
           ].map((item, i) => (
             <button key={i} onClick={() => navigate(item.path)} className="rounded-xl overflow-hidden text-left" style={{ border: '1px solid #2a2a2a' }}>
@@ -212,7 +282,7 @@ export default function HomePage() {
           </div>
           <div className="grid grid-cols-2 gap-3 mb-3">
             <div className="rounded-xl p-3 text-center" style={{ background: 'rgba(201,168,76,0.1)', border: '1px solid rgba(201,168,76,0.2)' }}><p className="text-2xl font-black text-[#c9a84c]">{activeProducts.length}</p><p className="text-gray-500 text-xs">My Products</p></div>
-            <div className="rounded-xl p-3 text-center" style={{ background: 'rgba(201,168,76,0.1)', border: '1px solid rgba(201,168,76,0.2)' }}><p className="text-base font-black text-[#c9a84c]">{formatUGX(currentUser.balance)}</p><p className="text-gray-500 text-xs">My Income (Wallet)</p></div>
+            <div className="rounded-xl p-3 text-center" style={{ background: 'rgba(201,168,76,0.1)', border: '1px solid rgba(201,168,76,0.2)' }}><p className="text-base font-black text-[#c9a84c]">{formatUGX(referralCommission)}</p><p className="text-gray-500 text-xs">Referral Commission</p></div>
           </div>
           <div className="space-y-2">
             {PRODUCTS.slice(0, 3).map(product => (
@@ -227,4 +297,4 @@ export default function HomePage() {
       <div className="h-4" />
     </AppLayout>
   );
-    }
+                                      }
