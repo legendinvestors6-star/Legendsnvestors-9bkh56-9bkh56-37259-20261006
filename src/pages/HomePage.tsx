@@ -4,7 +4,7 @@ import { CreditCard, ArrowDownToLine, Calendar, CheckSquare, ChevronRight, Bell,
 import AppLayout from '@/components/layout/AppLayout';
 import MessageNotification from '@/components/features/MessageNotification';
 import { getCurrentUser, getUserProducts, getNextPayoutMs, formatUGX, getFreshBalanceFromSupabase } from '@/lib/storage';
-import { supabase } from '@/lib/supabase'; // <- change to your path if needed: '@/integrations/supabase/client'
+import { supabase } from '@/lib/supabase';
 import { PRODUCTS } from '@/constants/products';
 import { toast } from 'sonner';
 import heroBanner from '@/assets/hero-banner.jpg';
@@ -66,7 +66,6 @@ export default function HomePage() {
     const load = async () => {
       let user = getCurrentUser();
       if (!user) { navigate('/login'); return; }
-      // REMOVED: fake balance = 9000 if 0 - that was creating fake money
       const syncedBal = await syncBalance(user.id, user.phone);
       if (syncedBal !== null) {
         user = { ...user, balance: syncedBal };
@@ -74,22 +73,51 @@ export default function HomePage() {
       if (prevBalanceRef.current === null) prevBalanceRef.current = user.balance;
       setCurrentUser(user);
       try {
-        const products = await getUserProducts(user.id);
+        const products = getUserProducts(user.id);
         setUserProducts(products);
 
-        // REAL DAILY INCOME - DB, not localStorage
+        // ===== FIX 1: SYNC local products to DB so DB can pay them =====
+        const localProducts = JSON.parse(localStorage.getItem('legend_user_products') || '[]')
+          .filter((p: any) => (p.userId === user.id || p.user_id === user.id) && p.status === 'active');
+        for (const p of localProducts) {
+          try {
+            const { data: existing } = await supabase.from('user_products')
+              .select('id').eq('user_id', user.id).eq('product_id', p.productId ?? p.product_id).maybeSingle();
+            if (!existing) {
+              await supabase.from('user_products').insert({
+                user_id: user.id,
+                product_id: p.productId ?? p.product_id,
+                price: p.price,
+                daily_income: p.dailyIncome ?? p.daily_income,
+                purchase_date: p.purchasedAt || p.purchaseDate || p.purchase_date || new Date().toISOString(),
+                end_date: p.endDate || p.end_date,
+                status: 'active',
+                last_income_at: p.lastIncomeAt || p.last_income_at || p.purchasedAt || p.purchaseDate || new Date().toISOString(),
+              });
+            }
+          } catch (e) { console.error('Product sync failed', e); }
+        }
+
+        // ===== FIX 2: CLAIM daily income from DB =====
         const { data, error } = await supabase.rpc('claim_daily_income', { p_user_id: user.id });
+        if (error) console.error('claim_daily_income error', error);
         if (!error && data?.credited > 0) {
           toast.success(`Daily income credited: +${formatUGX(data.credited)}`, { duration: 6000, icon: '💰' });
-          // Update local balance + cumulative income to match DB
+          // Re-sync from DB - don't manually add, DB already paid. Fetch fresh balance.
+          const freshBal = await getFreshBalanceFromSupabase(user.id, user.phone);
           const freshUser = getCurrentUser();
           const updated = {
             ...freshUser,
-            balance: (freshUser?.balance || user.balance || 0) + data.credited,
+            balance: freshBal ?? ((freshUser?.balance || user.balance || 0) + data.credited),
             cumulativeIncome: (freshUser?.cumulativeIncome || user.cumulativeIncome || 0) + data.credited,
           };
           localStorage.setItem('legend_user', JSON.stringify(updated));
           setCurrentUser(updated);
+          // Update lastIncomeAt locally so countdown restarts
+          const allLocal = JSON.parse(localStorage.getItem('legend_user_products') || '[]');
+          const updatedLocal = allLocal.map((p: any) => (p.userId === user.id ? { ...p, lastIncomeAt: new Date().toISOString() } : p));
+          localStorage.setItem('legend_user_products', JSON.stringify(updatedLocal));
+          setUserProducts(getUserProducts(user.id));
         }
         const fresh = getCurrentUser();
         setCurrentUser(fresh);
@@ -199,4 +227,4 @@ export default function HomePage() {
       <div className="h-4" />
     </AppLayout>
   );
-      }
+    }
