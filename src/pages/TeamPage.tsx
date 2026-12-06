@@ -31,7 +31,9 @@ export default function TeamPage() {
   const [team, setTeam] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [teamDeposit, setTeamDeposit] = useState(0);
+  const [teamProductSales, setTeamProductSales] = useState(0);
   const [commissions, setCommissions] = useState({ level1: 0, level2: 0, level3: 0 });
+  const [memberCommission, setMemberCommission] = useState<Record<string, number>>({});
 
   useEffect(() => {
     if (!currentUser) { navigate('/login'); return; }
@@ -41,30 +43,38 @@ export default function TeamPage() {
       const members = data || [];
       setTeam(members);
 
-      // ✅ FIX: Calculate real Team Deposit + Commission from team members' deposits
       if (members.length > 0) {
         const memberIds = members.map((m: any) => String(m.member_id || m.id)).filter(Boolean);
         const memberPhones = members.map((m: any) => m.member_phone).filter(Boolean);
 
-        // Get all deposits for team members - by id AND by phone (same id mismatch problem)
-        const [byId, byPhone] = await Promise.all([
-          supabase.from('investment_packages').select('user_id, amount, status, phone_number').in('user_id', memberIds).limit(500),
-          memberPhones.length ? supabase.from('investment_packages').select('user_id, amount, status, phone_number').in('phone_number', memberPhones).limit(500) : { data: [] as any[] },
+        // --- 1. Team Deposit (for display only, NOT for commission) ---
+        const [depById, depByPhone] = await Promise.all([
+          supabase.from('investment_packages').select('id,user_id, amount, status, phone_number').in('user_id', memberIds).limit(500),
+          memberPhones.length ? supabase.from('investment_packages').select('id,user_id, amount, status, phone_number').in('phone_number', memberPhones).limit(500) : { data: [] as any[] },
         ]);
-
-        const allDeposits: any[] = [...(byId.data || []), ...(byPhone.data || [])];
-        // Dedupe by id if table has id, else by user+amount+status
-        const seen = new Set();
-        const uniqueDeposits = allDeposits.filter((d: any) => {
+        const allDeps = [...(depById.data || []), ...(depByPhone.data || [])];
+        const seenDep = new Set();
+        const uniqueDeps = allDeps.filter((d: any) => {
           const key = d.id ? String(d.id) : `${d.user_id}-${d.amount}-${d.status}`;
-          if (seen.has(key)) return false;
-          seen.add(key); return true;
+          if (seenDep.has(key)) return false; seenDep.add(key); return true;
+        });
+        const completedDeps = uniqueDeps.filter((d: any) => ['completed','approved','paid','successful','submitted'].includes(String(d.status||'').toLowerCase()));
+        setTeamDeposit(completedDeps.reduce((s, d: any) => s + Number(d.amount || 0), 0));
+
+        // --- 2. ✅ CORRECT RULE: Commission ONLY from PRODUCT PURCHASES ---
+        // Friend must: register via link + login + BUY a product
+        // If friend only registers / deposits but buys nothing -> commission = 0
+        const [prodById, prodByPhone] = await Promise.all([
+          supabase.from('user_products').select('id,user_id, product_name, price, purchase_price, amount, phone_number, purchase_date').in('user_id', memberIds).limit(500),
+          memberPhones.length ? supabase.from('user_products').select('id,user_id, product_name, price, purchase_price, amount, phone_number, purchase_date').in('phone_number', memberPhones).limit(500) : { data: [] as any[] },
+        ]);
+        const allProds = [...(prodById.data || []), ...(prodByPhone.data || [])];
+        const seenProd = new Set();
+        const uniqueProds = allProds.filter((p: any) => {
+          const key = p.id ? String(p.id) : `${p.user_id}-${p.price || p.amount}-${p.purchase_date}`;
+          if (seenProd.has(key)) return false; seenProd.add(key); return true;
         });
 
-        // Only count completed/approved deposits
-        const completed = uniqueDeposits.filter((d: any) => ['completed','approved','paid','successful','submitted'].includes(String(d.status||'').toLowerCase()));
-
-        // Map member_id -> level
         const levelById = new Map<string, number>();
         const levelByPhone = new Map<string, number>();
         members.forEach((m: any) => {
@@ -72,23 +82,31 @@ export default function TeamPage() {
           if (m.member_phone) levelByPhone.set(String(m.member_phone), Number(m.level));
         });
 
-        let depL1 = 0, depL2 = 0, depL3 = 0;
-        completed.forEach((d: any) => {
-          const amt = Number(d.amount || 0);
-          let lvl = levelById.get(String(d.user_id));
-          if (!lvl && d.phone_number) lvl = levelByPhone.get(String(d.phone_number));
-          if (lvl === 1) depL1 += amt;
-          else if (lvl === 2) depL2 += amt;
-          else if (lvl === 3) depL3 += amt;
+        const RATES: Record<number, number> = { 1: 0.27, 2: 0.02, 3: 0.01 };
+        let buyL1 = 0, buyL2 = 0, buyL3 = 0;
+        const perMember: Record<string, number> = {};
+        uniqueProds.forEach((p: any) => {
+          const amt = Number(p.price || p.purchase_price || p.amount || 0);
+          let lvl = levelById.get(String(p.user_id));
+          if (!lvl && p.phone_number) lvl = levelByPhone.get(String(p.phone_number));
+          if (!lvl) return;
+          const comm = Math.floor(amt * (RATES[lvl] || 0));
+          if (lvl === 1) buyL1 += amt;
+          else if (lvl === 2) buyL2 += amt;
+          else if (lvl === 3) buyL3 += amt;
+          // Per-member commission for list display
+          const key = String(p.user_id || p.phone_number);
+          perMember[key] = (perMember[key] || 0) + comm;
+          // Also map by phone so render can find it
+          if (p.phone_number) perMember[String(p.phone_number)] = (perMember[String(p.phone_number)] || 0) + comm;
         });
 
-        const totalDep = depL1 + depL2 + depL3;
-        setTeamDeposit(totalDep);
-        // ✅ Real commissions: L1 27%, L2 2%, L3 1%
+        setTeamProductSales(buyL1 + buyL2 + buyL3);
+        setMemberCommission(perMember);
         setCommissions({
-          level1: Math.floor(depL1 * 0.27),
-          level2: Math.floor(depL2 * 0.02),
-          level3: Math.floor(depL3 * 0.01),
+          level1: Math.floor(buyL1 * 0.27),
+          level2: Math.floor(buyL2 * 0.02),
+          level3: Math.floor(buyL3 * 0.01),
         });
       }
       setLoading(false);
@@ -120,19 +138,28 @@ export default function TeamPage() {
 
   if (loading) return <div className="min-h-screen bg-black text-white flex items-center justify-center">Loading team...</div>;
 
+  const getMemberComm = (member: any) => {
+    return memberCommission[String(member.member_id)] || memberCommission[String(member.member_phone)] || 0;
+  };
+
   const renderMembers = (title: string, members: any[], label: string) => (
     members.length > 0 ? (
       <div className="px-4 space-y-2 mb-4">
         <h3 className="text-white font-semibold text-sm">{title} ({members.length})</h3>
-        {members.map((member: any) => (
-          <div key={member.member_id || member.member_phone} className="rounded-xl p-3 flex items-center justify-between" style={{ background: '#151515', border: '1px solid #2a2a2a' }}>
-            <div>
-              <p className="text-white text-sm font-medium">{member.member_name || member.member_phone}</p>
-              <p className="text-gray-500 text-xs">{member.joined_at ? new Date(member.joined_at).toLocaleDateString() : ''} - {member.member_phone}</p>
+        {members.map((member: any) => {
+          const comm = getMemberComm(member);
+          const bought = comm > 0;
+          return (
+            <div key={member.member_id || member.member_phone} className="rounded-xl p-3 flex items-center justify-between" style={{ background: '#151515', border: '1px solid #2a2a2a' }}>
+              <div>
+                <p className="text-white text-sm font-medium">{member.member_name || member.member_phone}</p>
+                <p className="text-gray-500 text-xs">{member.joined_at ? new Date(member.joined_at).toLocaleDateString() : ''} - {member.member_phone}</p>
+                <p className="text-[11px] mt-0.5" style={{ color: bought ? '#22c55e' : '#f59e0b' }}>{bought ? `✅ Bought product - You earn ${formatUGX(comm)}` : '⏳ Registered - No product yet, no commission'}</p>
+              </div>
+              <span className="text-[#c9a84c] text-xs font-semibold">{label}</span>
             </div>
-            <span className="text-[#c9a84c] text-xs font-semibold">{label}</span>
-          </div>
-        ))}
+          );
+        })}
       </div>
     ) : null
   );
@@ -162,6 +189,7 @@ export default function TeamPage() {
             <p className="text-gray-500 text-xs mt-0.5">Total Commission</p>
           </div>
         </div>
+        <p className="text-gray-500 text-[11px] mt-2">Team Product Sales: {formatUGX(teamProductSales)} - Commission is calculated from this, not deposits</p>
       </div>
 
       <div className="mx-4 mb-3 rounded-2xl p-4" style={{ background: '#151515', border: '1px solid #2a2a2a' }}>
@@ -185,6 +213,7 @@ export default function TeamPage() {
             <Share2 size={16} /> Invite Page
           </button>
         </div>
+        <p className="text-gray-600 text-[11px] mt-3 text-center">Friend must register with your link + buy a product for you to earn. Gift code bonus needs no product.</p>
       </div>
 
       <div className="px-4 space-y-2 mb-4">
@@ -232,4 +261,4 @@ export default function TeamPage() {
       <div className="h-4" />
     </AppLayout>
   );
-          }
+            }
