@@ -6,11 +6,11 @@ import { supabase } from '@/lib/supabase';
 const formatUGX = (n: number) => `UGX ${Number(n||0).toLocaleString()}`;
 
 function getStatusConfig(status: string) {
-  switch (status) {
-    case 'completed': return { icon: CheckCircle, label: 'Approved', color: '#22c55e', bg: 'rgba(34,197,94,0.1)', border: 'rgba(34,197,94,0.25)' };
-    case 'rejected': return { icon: XCircle, label: 'Rejected', color: '#ef4444', bg: 'rgba(239,68,68,0.1)', border: 'rgba(239,68,68,0.25)' };
-    default: return { icon: Clock, label: 'Pending', color: '#f59e0b', bg: 'rgba(245,158,11,0.1)', border: 'rgba(245,158,11,0.25)' };
-  }
+  const s = String(status || '').toLowerCase();
+  // ✅ FIX: Admin saves 'approved', not 'completed' - handle BOTH
+  if (s === 'approved' || s === 'completed') return { icon: CheckCircle, label: 'Approved', color: '#22c55e', bg: 'rgba(34,197,94,0.1)', border: 'rgba(34,197,94,0.25)' };
+  if (s === 'rejected') return { icon: XCircle, label: 'Rejected', color: '#ef4444', bg: 'rgba(239,68,68,0.1)', border: 'rgba(239,68,68,0.25)' };
+  return { icon: Clock, label: 'Pending', color: '#f59e0b', bg: 'rgba(245,158,11,0.1)', border: 'rgba(245,158,11,0.25)' };
 }
 
 function getExpectedArrival(createdAt: string): string {
@@ -29,7 +29,9 @@ function getExpectedArrival(createdAt: string): string {
 function WithdrawCard({ order }: { order: any }) {
   const cfg = getStatusConfig(order.status);
   const StatusIcon = cfg.icon;
-  const isPending = order.status === 'pending';
+  const isPending = String(order.status).toLowerCase() === 'pending';
+  const isRejected = String(order.status).toLowerCase() === 'rejected';
+  const isApproved = ['approved', 'completed'].includes(String(order.status).toLowerCase());
   const [timeAgo, setTimeAgo] = useState('');
 
   useEffect(() => {
@@ -79,8 +81,9 @@ function WithdrawCard({ order }: { order: any }) {
             <div className="w-10 h-6 rounded flex items-center justify-center text-[10px] font-bold" style={{ background: (order.bank === 'MTN' ? '#ffcc00' : '#ef3a3a'), color: order.bank === 'MTN' ? '#000' : '#fff' }}>{order.bank || 'BANK'}</div>
           </div>
         </div>
-        {isPending && <div className="rounded-xl p-3" style={{ background: 'rgba(245,158,11,0.06)', border: '1px solid rgba(245,158,11,0.2)' }}><p className="text-yellow-400 text-xs font-semibold">Expected Arrival: {getExpectedArrival(order.created_at)}</p></div>}
-        {order.status === 'rejected' && <div className="rounded-xl p-3 flex gap-2" style={{ background: 'rgba(239,68,68,0.06)', border: '1px solid rgba(239,68,68,0.2)' }}><AlertCircle size={13} className="text-red-400" /><p className="text-red-400 text-xs">Rejected - Balance refunded</p></div>}
+        {isPending && <div className="rounded-xl p-3" style={{ background: 'rgba(245,158,11,0.06)', border: '1px solid rgba(245,158,11,0.2)' }}><p className="text-yellow-400 text-xs font-semibold">Expected Arrival: {getExpectedArrival(order.created_at)}</p><p className="text-gray-500 text-[11px] mt-1">Balance will be deducted only after Admin approves.</p></div>}
+        {isApproved && <div className="rounded-xl p-3 flex gap-2" style={{ background: 'rgba(34,197,94,0.06)', border: '1px solid rgba(34,197,94,0.2)' }}><CheckCircle size={13} className="text-green-400" /><p className="text-green-400 text-xs">Approved - Balance deducted</p></div>}
+        {isRejected && <div className="rounded-xl p-3 flex gap-2" style={{ background: 'rgba(239,68,68,0.06)', border: '1px solid rgba(239,68,68,0.2)' }}><AlertCircle size={13} className="text-red-400" /><p className="text-red-400 text-xs">Rejected - Balance NOT deducted</p></div>}
         <p className="text-gray-700 text-[10px] mt-3 text-right">Submitted: {new Date(order.created_at).toLocaleString()}</p>
       </div>
     </div>
@@ -90,59 +93,80 @@ function WithdrawCard({ order }: { order: any }) {
 export default function WithdrawStatusPage() {
   const navigate = useNavigate();
   const [orders, setOrders] = useState<any[]>([]);
-  const [filter, setFilter] = useState<'all' | 'pending' | 'completed' | 'rejected'>('all');
+  const [filter, setFilter] = useState<'all' | 'pending' | 'approved' | 'rejected'>('all');
   const [loading, setLoading] = useState(true);
-  const [userId, setUserId] = useState<string | null>(null);
+  const [userIds, setUserIds] = useState<string[]>([]);
+  const [userPhone, setUserPhone] = useState<string>('');
 
-  const loadOrders = async (uid?: string) => {
-    const idToUse = uid || userId;
-    if (!idToUse) return;
-    const { data } = await supabase.from('withdraw_orders').select('*').eq('user_id', idToUse).order('created_at', { ascending: false });
-    setOrders(data || []);
+  const loadOrders = async (ids?: string[], phone?: string) => {
+    const idsToUse = ids || userIds;
+    const phoneToUse = phone || userPhone;
+    if (idsToUse.length === 0 && !phoneToUse) return;
+    try {
+      // ✅ FIX: Query by ALL ids + phone - order could be saved under users.id OR platform_users.id
+      let query = supabase.from('withdraw_orders').select('*').order('created_at', { ascending: false });
+      if (idsToUse.length > 0 && phoneToUse) {
+        query = query.or(`user_id.in.(${idsToUse.join(',')}),phone_number.eq.${phoneToUse}`);
+      } else if (idsToUse.length > 0) {
+        query = query.in('user_id', idsToUse);
+      } else if (phoneToUse) {
+        query = query.eq('phone_number', phoneToUse);
+      }
+      const { data, error } = await query;
+      if (error) console.log('withdraw status load error', error);
+      setOrders(data || []);
+    } catch {}
     setLoading(false);
   };
 
   useEffect(() => {
     (async () => {
-      let uid: string | null = null;
-      const phone = localStorage.getItem('phone');
-
-      const { data: { user } } = await supabase.auth.getUser();
-      if (user) {
-        uid = user.id;
-      } else if (phone) {
-        // YOUR CUSTOM LOGIN - WORKS ON ALL DEVICES
-        const { data: u } = await supabase.from('users').select('id').eq('phone', phone).single();
-        if (u) uid = u.id;
-        else {
-          const { data: p } = await supabase.from('profiles').select('id').eq('phone', phone).single();
-          if (p) uid = p.id;
+      // ✅ FIX: Use YOUR custom login - legend_user, not supabase.auth
+      let phone = '';
+      let rawId: string | null = null;
+      try {
+        const raw = localStorage.getItem('legend_user');
+        if (raw) {
+          const u = JSON.parse(raw);
+          phone = u.phone || u.phone_number || '';
+          rawId = u.id || null;
         }
-      }
+      } catch {}
+      if (!phone) phone = localStorage.getItem('phone') || '';
 
-      if (!uid) {
-        navigate('/login');
-        return;
+      if (!phone && !rawId) { navigate('/login'); return; }
+
+      // Resolve BOTH ids by phone
+      const ids: string[] = [];
+      if (rawId) ids.push(String(rawId));
+      if (phone) {
+        const [u1, u2] = await Promise.all([
+          supabase.from('users').select('id').eq('phone', phone).maybeSingle(),
+          supabase.from('platform_users').select('id').eq('phone', phone).maybeSingle(),
+        ]);
+        if (u1.data?.id) ids.push(String(u1.data.id));
+        if (u2.data?.id) ids.push(String(u2.data.id));
       }
-      setUserId(uid);
-      const { data } = await supabase.from('withdraw_orders').select('*').eq('user_id', uid).order('created_at', { ascending: false });
-      setOrders(data || []);
-      setLoading(false);
+      const uniqueIds = [...new Set(ids.filter(Boolean))];
+      setUserIds(uniqueIds);
+      setUserPhone(phone);
+      await loadOrders(uniqueIds, phone);
     })();
   }, [navigate]);
 
   useEffect(() => {
-    if (!userId) return;
+    if (userIds.length === 0 && !userPhone) return;
     const iv = setInterval(() => loadOrders(), 15000);
     const channel = supabase.channel('withdraw-status').on('postgres_changes', { event: '*', schema: 'public', table: 'withdraw_orders' }, () => loadOrders()).subscribe();
     return () => { clearInterval(iv); supabase.removeChannel(channel); };
-  }, [userId]);
+  }, [userIds, userPhone]);
 
-  const filtered = filter === 'all' ? orders : orders.filter(o => o.status === filter);
-  const pending = orders.filter(o => o.status === 'pending').length;
-  const approved = orders.filter(o => o.status === 'completed').length;
-  const rejected = orders.filter(o => o.status === 'rejected').length;
-  const totalWithdrawn = orders.filter(o => o.status === 'completed').reduce((s, o) => s + Number(o.received_amount || o.amount), 0);
+  const isApproved = (s: string) => ['approved', 'completed'].includes(String(s).toLowerCase());
+  const filtered = filter === 'all' ? orders : filter === 'approved' ? orders.filter(o => isApproved(o.status)) : orders.filter(o => String(o.status).toLowerCase() === filter);
+  const pending = orders.filter(o => String(o.status).toLowerCase() === 'pending').length;
+  const approved = orders.filter(o => isApproved(o.status)).length;
+  const rejected = orders.filter(o => String(o.status).toLowerCase() === 'rejected').length;
+  const totalWithdrawn = orders.filter(o => isApproved(o.status)).reduce((s, o) => s + Number(o.received_amount || o.amount), 0);
 
   if (loading) return <div className="min-h-screen bg-[#0a0a0a] flex items-center justify-center text-white">Loading...</div>;
 
@@ -163,7 +187,7 @@ export default function WithdrawStatusPage() {
       </div>
 
       <div className="flex gap-2 px-4 pb-3 overflow-x-auto">
-        {[{key:'all',label:'All',count:orders.length},{key:'pending',label:'Pending',count:pending},{key:'completed',label:'Approved',count:approved},{key:'rejected',label:'Rejected',count:rejected}].map(t => (
+        {[{key:'all',label:'All',count:orders.length},{key:'pending',label:'Pending',count:pending},{key:'approved',label:'Approved',count:approved},{key:'rejected',label:'Rejected',count:rejected}].map(t => (
           <button key={t.key} onClick={() => setFilter(t.key as any)} className="flex-shrink-0 px-3 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5"
             style={filter===t.key?{background:'linear-gradient(135deg, #c9a84c, #f0c040)',color:'#000'}:{background:'#1a1a1a',color:'#666',border:'1px solid #222'}}>{t.label}<span className="w-4 h-4 rounded-full flex items-center justify-center text-[9px] font-black" style={filter===t.key?{background:'rgba(0,0,0,0.3)'}:{background:'#2a2a2a'}}>{t.count}</span></button>
         ))}
@@ -174,4 +198,4 @@ export default function WithdrawStatusPage() {
       </div>
     </div>
   );
-}
+      }
