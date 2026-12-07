@@ -44,16 +44,34 @@ export default function WithdrawPage() {
       try {
         if (phone) {
           const [u1, u2] = await Promise.all([
-            supabase.from('users').select('*').eq('phone', phone).maybeSingle(),
             supabase.from('platform_users').select('*').eq('phone', phone).maybeSingle(),
+            supabase.from('users').select('*').eq('phone', phone).maybeSingle(),
           ]);
-          if (u1.data) user = { ...u1.data, balance: Number(u1.data.balance), bankCard: rawUser?.bankCard || u1.data.bankCard || u1.data.bank_card || null, id: u1.data.id, phone };
-          else if (u2.data) user = { ...u2.data, balance: Number(u2.data.wallet_balance ?? u2.data.balance ?? 0), bankCard: rawUser?.bankCard || u2.data.bankCard || u2.data.bank_card || null, id: u2.data.id, phone };
+          // FIX: platform_users is the source of truth - check it FIRST
+          // u1 = platform_users (correct balance 10,000)
+          // u2 = users (stale balance 40,000 - ignore for balance)
+          if (u1.data) {
+            user = {
+              ...u1.data,
+              balance: Number(u1.data.wallet_balance ?? u1.data.balance ?? 0),
+              bankCard: rawUser?.bankCard || u1.data.bankCard || u1.data.bank_card || null,
+              id: u1.data.id,
+              phone
+            };
+          } else if (u2.data) {
+            user = {
+              ...u2.data,
+              balance: Number(u2.data.wallet_balance ?? u2.data.balance ?? 0),
+              bankCard: rawUser?.bankCard || u2.data.bankCard || u2.data.bank_card || null,
+              id: u2.data.id,
+              phone
+            };
+          }
           if (u1.data?.id) ids.push(String(u1.data.id));
           if (u2.data?.id) ids.push(String(u2.data.id));
         } else if (userId) {
-          const { data } = await supabase.from('users').select('*').eq('id', userId).maybeSingle();
-          if (data) user = { ...data, balance: Number(data.balance), bankCard: rawUser?.bankCard || data.bankCard || data.bank_card || null, id: data.id };
+          const { data } = await supabase.from('platform_users').select('*').eq('id', userId).maybeSingle();
+          if (data) user = { ...data, balance: Number(data.wallet_balance ?? data.balance ?? 0), bankCard: rawUser?.bankCard || data.bankCard || data.bank_card || null, id: data.id };
         }
       } catch {}
 
@@ -67,7 +85,6 @@ export default function WithdrawPage() {
             setUserProducts(products);
             return;
           }
-          console.log('products load error', error);
         }
         const local = JSON.parse(localStorage.getItem('legend_user_products') || '[]');
         setUserProducts(local.filter((p: any) => p.userId === userId || ids.includes(String(p.userId || p.user_id || ''))));
@@ -112,8 +129,6 @@ export default function WithdrawPage() {
     try {
       const orderId = Math.random().toString(36).slice(2, 11) + Date.now().toString(36);
 
-      // 1. Create withdraw order ONLY - DO NOT DEDUCT BALANCE HERE
-      // Balance will be deducted ONLY when Admin clicks Approve
       const { error: orderError } = await supabase.from('withdraw_orders').insert({
         id: orderId,
         user_id: currentUser.id,
@@ -127,12 +142,10 @@ export default function WithdrawPage() {
       });
 
       if (orderError) {
-        console.log('order error', orderError);
         toast.error('Failed to submit: ' + orderError.message);
         return;
       }
 
-      // 2. Save to localStorage backup for History page - NO balance change
       const localOrders = JSON.parse(localStorage.getItem('legend_withdraw_orders') || '[]');
       localOrders.unshift({
         id: orderId,
@@ -227,4 +240,4 @@ export default function WithdrawPage() {
       </div>
     </div>
   );
-        }
+}
