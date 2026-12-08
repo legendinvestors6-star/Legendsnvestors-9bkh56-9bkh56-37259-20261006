@@ -36,54 +36,84 @@ export default function HomePage() {
   const [cumulativeIncome, setCumulativeIncome] = useState(0);
   const prevBalanceRef = useRef<number | null>(null);
 
+  const getPhoneVariants = (rawPhone: string): string[] => {
+    const digits = String(rawPhone || '').replace(/\D/g, '');
+    const core = digits.startsWith('256')
+      ? digits.slice(3)
+      : digits.startsWith('0')
+      ? digits.slice(1)
+      : digits;
+    if (!core) return [rawPhone].filter(Boolean);
+    return Array.from(new Set([rawPhone, core, `0${core}`, `256${core}`, `+256${core}`]));
+  };
+
   const syncBalance = async (userId: string, phone: string) => {
     try {
       const cur = getCurrentUser();
       if (!cur) return null;
-      const fresh = await getFreshBalanceFromSupabase(userId, phone);
+      const variants = getPhoneVariants(phone);
+
+      let fresh = await getFreshBalanceFromSupabase(userId, phone);
+
+      if (fresh === null || fresh === 0) {
+        const [{ data: pu }, { data: u }] = await Promise.all([
+          supabase.from('platform_users').select('balance').in('phone', variants).limit(1).maybeSingle(),
+          supabase.from('users').select('balance').in('phone', variants).limit(1).maybeSingle(),
+        ]);
+        const dbBal = Math.max(Number(pu?.balance || 0), Number(u?.balance || 0));
+        if (dbBal > 0 || fresh === null) fresh = dbBal;
+      }
+
       if (fresh !== null && fresh !== Number(cur.balance || 0)) {
-        const raw = localStorage.getItem('legend_user');
-        if (raw) {
-          const obj = JSON.parse(raw);
-          obj.balance = fresh;
-          localStorage.setItem('legend_user', JSON.stringify(obj));
-          setCurrentUser(obj);
-        }
+        const updated = { ...cur, balance: fresh };
+        localStorage.setItem('legend_user', JSON.stringify(updated));
+        setCurrentUser(updated);
         try {
           const users = JSON.parse(localStorage.getItem('legend_users') || '[]');
-          const idx = users.findIndex((u: any) => u.id === userId || u.phone === phone);
-          if (idx !== -1) { users[idx].balance = fresh; localStorage.setItem('legend_users', JSON.stringify(users)); }
+          const idx = users.findIndex((u: any) => u.id === userId || variants.includes(u.phone));
+          if (idx !== -1) {
+            users[idx].balance = fresh;
+            localStorage.setItem('legend_users', JSON.stringify(users));
+          }
         } catch {}
         return fresh;
       }
-    } catch (e) { console.error('Sync failed', e); }
+      return fresh;
+    } catch (e) {
+      console.error('Sync failed', e);
+    }
     return null;
   };
 
   const loadEarnings = async (userId: string, phone: string) => {
     try {
-      // Collect BOTH user IDs (users.id and platform_users.id can differ)
+      const variants = getPhoneVariants(phone);
       const ids = new Set<string>([String(userId)]);
-      const { data: puRow } = await supabase
-        .from('platform_users')
-        .select('id,cumulative_income,total_commission')
-        .eq('phone', phone)
-        .maybeSingle();
-      const { data: uRow } = await supabase
-        .from('users')
-        .select('id,cumulative_income')
-        .eq('phone', phone)
-        .maybeSingle();
 
-      if (puRow?.id) ids.add(String(puRow.id));
-      if (uRow?.id) ids.add(String(uRow.id));
+      const [{ data: puRows }, { data: uRows }] = await Promise.all([
+        supabase.from('platform_users').select('id,phone,balance,cumulative_income,total_commission').in('phone', variants),
+        supabase.from('users').select('id,phone,balance,cumulative_income').in('phone', variants),
+      ]);
 
-      // ✅ 1. Load user's own active products directly from Supabase (not just localStorage!)
+      const puRow = (puRows || [])[0];
+      const uRow = (uRows || [])[0];
+      (puRows || []).forEach((r: any) => r?.id && ids.add(String(r.id)));
+      (uRows || []).forEach((r: any) => r?.id && ids.add(String(r.id)));
+
+      const dbBalance = Math.max(Number(puRow?.balance || 0), Number(uRow?.balance || 0));
+      if (dbBalance > 0) {
+        setCurrentUser((prev: any) => {
+          if (!prev) return prev;
+          const updated = { ...prev, balance: dbBalance };
+          try { localStorage.setItem('legend_user', JSON.stringify(updated)); } catch {}
+          return updated;
+        });
+      }
+
+      // 1. Load user's own active products directly from Supabase
       const [dbProdById, dbProdByPhone] = await Promise.all([
         supabase.from('user_products').select('*').in('user_id', [...ids]),
-        phone
-          ? supabase.from('user_products').select('*').eq('phone_number', phone)
-          : { data: [] as any[] },
+        supabase.from('user_products').select('*').in('phone_number', variants),
       ]);
 
       const localProds = getUserProducts(userId) || [];
@@ -111,7 +141,6 @@ export default function HomePage() {
       const allUserProducts = Array.from(mergedMap.values());
       setUserProducts(allUserProducts);
 
-      // Keep localStorage updated with DB products so countdown & other pages stay in sync
       if (allUserProducts.length > 0) {
         try {
           const existingAll = JSON.parse(localStorage.getItem('legend_user_products') || '[]');
@@ -120,7 +149,7 @@ export default function HomePage() {
         } catch {}
       }
 
-      // ✅ 2. Saved Referral Commissions from DB (commissions table + platform_users.total_commission)
+      // 2. Saved Referral Commissions from DB
       const { data: commRows } = await supabase
         .from('commissions')
         .select('amount')
@@ -133,15 +162,21 @@ export default function HomePage() {
       const puCommTotal = Number(puRow?.total_commission || 0);
       const savedDbComm = Math.max(tableCommTotal, puCommTotal);
 
-      // ✅ 3. Team + Live Product Purchase Commissions
-      const { data: team } = await supabase.rpc('get_team_stats', { p_phone: phone });
-      const members = team || [];
+      // 3. Team + Live Product Purchase Commissions (try all phone formats)
+      let members: any[] = [];
+      for (const pVar of variants) {
+        const { data: team } = await supabase.rpc('get_team_stats', { p_phone: pVar });
+        if (team && team.length > 0) {
+          members = team;
+          break;
+        }
+      }
       setTeamCount(members.length);
 
       let liveRefComm = 0;
       if (members.length > 0) {
         const mIds = members.map((m: any) => String(m.member_id || m.id)).filter(Boolean);
-        const mPhones = members.map((m: any) => m.member_phone).filter(Boolean);
+        const mPhones = members.flatMap((m: any) => getPhoneVariants(m.member_phone)).filter(Boolean);
         const [byId, byPhone] = await Promise.all([
           mIds.length
             ? supabase.from('user_products').select('id,user_id,price,purchase_price,amount,phone_number').in('user_id', mIds).limit(500)
@@ -159,7 +194,10 @@ export default function HomePage() {
           return true;
         });
         const levelById = new Map(members.map((m: any) => [String(m.member_id || m.id), Number(m.level)]));
-        const levelByPhone = new Map(members.map((m: any) => [String(m.member_phone), Number(m.level)]));
+        const levelByPhone = new Map<string, number>();
+        members.forEach((m: any) => {
+          getPhoneVariants(m.member_phone).forEach((v) => levelByPhone.set(v, Number(m.level)));
+        });
         const RATES: Record<number, number> = { 1: 0.27, 2: 0.02, 3: 0.01 };
         uniq.forEach((p: any) => {
           const amt = Number(p.price || p.purchase_price || p.amount || 0);
@@ -171,7 +209,7 @@ export default function HomePage() {
 
       setReferralCommission(Math.max(liveRefComm, savedDbComm));
 
-      // ✅ 4. Cumulative income from DB + transactions across BOTH user IDs
+      // 4. Cumulative income from DB + transactions across BOTH user IDs
       const dbCumulative = Math.max(
         Number(puRow?.cumulative_income || 0),
         Number(uRow?.cumulative_income || 0)
