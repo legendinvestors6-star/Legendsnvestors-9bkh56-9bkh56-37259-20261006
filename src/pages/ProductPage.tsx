@@ -15,10 +15,10 @@ import { toast } from 'sonner';
 import type { UserProduct } from '@/types';
 
 const BMW_IMAGES = [
-  'https://unsplash.com',
-  'https://unsplash.com',
-  'https://unsplash.com',
-  'https://unsplash.com',
+  'https://images.unsplash.com/photo-1603584173870-7f23fdae1b7a?w=120&h=120&fit=crop',
+  'https://images.unsplash.com/photo-1494976388531-d1058494cdd8?w=120&h=120&fit=crop',
+  'https://images.unsplash.com/photo-1544636331-e26879cd4d9b?w=120&h=120&fit=crop',
+  'https://images.unsplash.com/photo-1533473359331-0135ef1b58bf?w=120&h=120&fit=crop',
 ];
 
 function getRemainingMs(endDate: string): number {
