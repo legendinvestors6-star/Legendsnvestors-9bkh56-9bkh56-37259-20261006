@@ -269,10 +269,13 @@ function ActiveProductCard({
             <div className="rounded-xl p-2" style={{ background: 'rgba(0,0,0,0.4)' }}>
               <div className="flex items-center gap-1 mb-1">
                 <Timer size={10} className="text-[#c9a84c]" />
-                <p className="text-[10px] text-gray-500">Time remaining</p>
-              </div>
-  export default function ProductPage() {
-  const navigate = useNavigate();
+      <p className="text-[10px] text-gray-500">Time remaining</p>
+    </div>
+  );
+}
+
+export default function ProductPage() {
+const navigate = useNavigate();
   const [currentUser, setCurrentUser] = useState(getCurrentUser());
   const [userProducts, setUserProducts] = useState<UserProduct[]>([]);
   const [buying, setBuying] = useState<number | null>(null);
