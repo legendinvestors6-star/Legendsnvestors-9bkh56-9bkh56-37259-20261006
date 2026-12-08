@@ -38,34 +38,49 @@ export default function MinePage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [navigate]);
 
-  // ✅ FIXED: Cumulative from DB users.cumulative_income (single source of truth)
-  // BEFORE bug: only counted ['income','bonus','referral','checkin'] and only 1 user_id.
-  // It missed 'daily_income' (4500) + 'gift' (300), and users.id != platform_users.id,
-  // so it found 0 txs and fell back to stale localStorage 0.
   const loadStats = async (u: any) => {
     const phone = u?.phone || '';
     if (!phone) return;
     try {
-      // 1. FIXED Cumulative: read from DB, never from localStorage
+      // 1. Cumulative Income from DB (single source of truth)
       const ids = new Set<string>([String(u.id)]);
-      const { data: puRow } = await supabase.from('platform_users').select('id,cumulative_income').eq('phone', phone).maybeSingle();
-      const { data: uRow } = await supabase.from('users').select('id,cumulative_income').eq('phone', phone).maybeSingle();
+      const { data: puRow } = await supabase
+        .from('platform_users')
+        .select('id,cumulative_income,total_commission')
+        .eq('phone', phone)
+        .maybeSingle();
+      const { data: uRow } = await supabase
+        .from('users')
+        .select('id,cumulative_income')
+        .eq('phone', phone)
+        .maybeSingle();
+
       if (puRow?.id) ids.add(String(puRow.id));
       if (uRow?.id) ids.add(String(uRow.id));
-      const dbCumulative = Math.max(Number(puRow?.cumulative_income || 0), Number(uRow?.cumulative_income || 0));
+
+      const dbCumulative = Math.max(
+        Number(puRow?.cumulative_income || 0),
+        Number(uRow?.cumulative_income || 0)
+      );
 
       // 2. Also sum transactions across BOTH ids with ALL income types
-      const { data: txs } = await supabase.from('transactions').select('type,amount').in('user_id', [...ids]).limit(500);
-      const INCOME_TYPES = ['daily_income', 'gift', 'bonus', 'referral', 'checkin', 'income', 'daily', 'task'];
+      const { data: txs } = await supabase
+        .from('transactions')
+        .select('type,amount')
+        .in('user_id', [...ids])
+        .limit(500);
+
+      const INCOME_TYPES = ['daily_income', 'gift', 'bonus', 'referral', 'checkin', 'income', 'daily', 'task', 'commission'];
       let txTotal = 0;
       (txs || []).forEach((t: any) => {
-        if (INCOME_TYPES.includes(String(t.type || '').toLowerCase())) txTotal += Number(t.amount || 0);
+        if (INCOME_TYPES.includes(String(t.type || '').toLowerCase())) {
+          txTotal += Number(t.amount || 0);
+        }
       });
 
-      // DB is source of truth (13800). txTotal should match it.
       const total = Math.max(dbCumulative, txTotal);
       setCumulative(total);
-      // Keep local in sync so it never shows stale 0 again
+
       try {
         const updated = { ...u, cumulativeIncome: total };
         saveUser(updated);
@@ -74,26 +89,63 @@ export default function MinePage() {
         setUser(updated);
       } catch {}
 
-      // Team + Referral commission
+      // 3. Saved Referral Commissions from DB (commissions table + platform_users.total_commission)
+      const { data: commRows } = await supabase
+        .from('commissions')
+        .select('amount')
+        .in('user_id', [...ids]);
+
+      const tableCommTotal = (commRows || []).reduce(
+        (sum: number, r: any) => sum + Number(r.amount || 0),
+        0
+      );
+      const puCommTotal = Number(puRow?.total_commission || 0);
+      const savedDbComm = Math.max(tableCommTotal, puCommTotal);
+
+      // 4. Team + Live Product Purchase Commissions
       const { data: team } = await supabase.rpc('get_team_stats', { p_phone: phone });
       const members = team || [];
       setTeamCount(members.length);
-      if (members.length === 0) return;
+
+      if (members.length === 0) {
+        setReferralComm(savedDbComm);
+        return;
+      }
 
       const mIds = members.map((m: any) => String(m.member_id || m.id)).filter(Boolean);
       const mPhones = members.map((m: any) => m.member_phone).filter(Boolean);
+
       const [byId, byPhone] = await Promise.all([
-        supabase.from('user_products').select('id,user_id,price,purchase_price,amount,phone_number').in('user_id', mIds).limit(500),
-        mPhones.length ? supabase.from('user_products').select('id,user_id,price,purchase_price,amount,phone_number').in('phone_number', mPhones).limit(500) : { data: [] as any[] },
+        supabase
+          .from('user_products')
+          .select('id,user_id,price,purchase_price,amount,phone_number')
+          .in('user_id', mIds)
+          .limit(500),
+        mPhones.length
+          ? supabase
+              .from('user_products')
+              .select('id,user_id,price,purchase_price,amount,phone_number')
+              .in('phone_number', mPhones)
+              .limit(500)
+          : { data: [] as any[] },
       ]);
+
       const all = [...(byId.data || []), ...(byPhone.data || [])];
       const seen = new Set();
-      const uniq = all.filter((p: any) => { const k = String(p.id || `${p.user_id}-${p.price}`); if (seen.has(k)) return false; seen.add(k); return true; });
+      const uniq = all.filter((p: any) => {
+        const k = String(p.id || `${p.user_id}-${p.price}`);
+        if (seen.has(k)) return false;
+        seen.add(k);
+        return true;
+      });
+
       const levelById = new Map(members.map((m: any) => [String(m.member_id), Number(m.level)]));
       const levelByPhone = new Map(members.map((m: any) => [String(m.member_phone), Number(m.level)]));
       const RATES: Record<number, number> = { 1: 0.27, 2: 0.02, 3: 0.01 };
+
       let totalComm = 0;
       const l1Buyers = new Set<string>();
+
       uniq.forEach((p: any) => {
         const amt = Number(p.price || p.purchase_price || p.amount || 0);
         let lvl = levelById.get(String(p.user_id));
@@ -102,9 +154,12 @@ export default function MinePage() {
         totalComm += Math.floor(amt * (RATES[lvl] || 0));
         if (lvl === 1) l1Buyers.add(String(p.user_id || p.phone_number));
       });
-      setReferralComm(totalComm);
+
+      setReferralComm(Math.max(totalComm, savedDbComm));
       setL1Investors(l1Buyers.size);
-    } catch (e) { console.error(e); }
+    } catch (e) {
+      console.error(e);
+    }
   };
 
   if (!currentUser) { navigate('/'); return null; }
@@ -155,7 +210,7 @@ export default function MinePage() {
           <p className="text-[#c9a84c] text-3xl font-black">{formatUGX(currentUser.balance)}</p>
         </div>
 
-        {/* ✅ NEW: Cumulative + Referral + Team - matches Home */}
+        {/* Cumulative + Referral + Team - matches Home */}
         <div className="grid grid-cols-3 gap-2 mb-3">
           <button onClick={() => navigate('/records')} className="rounded-xl p-2.5 text-center" style={{ background: 'rgba(0,0,0,0.4)' }}>
             <p className="text-white font-black text-[13px]">{formatUGX(cumulative)}</p>
@@ -179,52 +234,3 @@ export default function MinePage() {
           ].map(action => {
             const Icon = action.icon;
             return (
-              <button key={action.label} onClick={() => navigate(action.path)} className="flex flex-col items-center gap-1.5 py-2 rounded-xl" style={{ background: 'rgba(201,168,76,0.1)' }}>
-                <Icon size={18} className="text-[#c9a84c]" />
-                <span className="text-gray-400 text-[10px]">{action.label}</span>
-              </button>
-            );
-          })}
-        </div>
-      </div>
-
-      {/* Task Center Banner - now shows real progress */}
-      <button onClick={() => navigate('/tasks')} className="mx-4 mt-3 rounded-2xl overflow-hidden w-[calc(100%-2rem)]">
-        <div className="relative">
-          <img src="https://images.unsplash.com/photo-1603584173870-7f23fdae1b7a?w=480&h=100&fit=crop" alt="" className="w-full h-20 object-cover" />
-          <div className="absolute inset-0 flex items-center justify-between px-4" style={{ background: 'rgba(0,0,0,0.6)' }}>
-            <div>
-              <p className="text-white font-bold text-base">Task Center</p>
-              <p className="text-gray-300 text-xs">L1 Investors: {l1Investors} / 5 for Lv1 - Complete tasks and get bonuses</p>
-            </div>
-            <span className="text-[#c9a84c] text-sm font-semibold">GO now -&gt;</span>
-          </div>
-        </div>
-      </button>
-
-      {/* Menu Items */}
-      <div className="mx-4 mt-3 rounded-2xl overflow-hidden" style={{ background: '#151515', border: '1px solid #2a2a2a' }}>
-        {menuItems.map((item, i) => {
-          const Icon = item.icon;
-          return (
-            <button key={item.label} onClick={() => navigate(item.path)} className="w-full flex items-center gap-3 px-4 py-4 transition-colors hover:bg-white/5" style={{ borderBottom: i < menuItems.length - 1 ? '1px solid #222' : 'none' }}>
-              <div className="w-8 h-8 rounded-xl flex items-center justify-center" style={{ background: 'rgba(201,168,76,0.1)' }}>
-                <Icon size={15} className="text-[#c9a84c]" />
-              </div>
-              <span className="flex-1 text-left text-gray-300 text-sm">{item.label}</span>
-              <ChevronRight size={14} className="text-gray-600" />
-            </button>
-          );
-        })}
-      </div>
-
-      {/* Sign Out */}
-      <div className="mx-4 mt-3 mb-4">
-        <button onClick={handleSignOut} className="w-full py-4 rounded-2xl font-bold text-black gold-gradient flex items-center justify-center gap-2">
-          <LogOut size={16} />
-          Sign Out
-        </button>
-      </div>
-    </AppLayout>
-  );
-          }
