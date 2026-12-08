@@ -45,7 +45,6 @@ function normalizeStatus(value: unknown): string {
   return String(value || '').trim().toLowerCase();
 }
 function isSuccessfulStatus(status: string): boolean {
-  // FIX: 'submitted' = PesaJet credited wallet = success
   return ['completed', 'approved', 'success', 'successful', 'paid', 'submitted'].includes(status);
 }
 function isFailedStatus(status: string): boolean {
@@ -68,10 +67,11 @@ export default function RechargePage() {
     if (pollTimer.current) { clearTimeout(pollTimer.current); pollTimer.current = null; }
   }, []);
 
+  // FIXED: Read from platform_users (your real balance table)
   const refreshBalance = useCallback(async (userId: string) => {
-    const { data, error } = await supabase.from('users').select('balance').eq('id', userId).maybeSingle();
+    const { data, error } = await supabase.from('platform_users').select('balance, wallet_balance, cumulative_income, total_earnings').eq('id', userId).maybeSingle();
     if (error || !data) return;
-    const balance = Number(data.balance || 0);
+    const balance = Number((data as any).wallet_balance ?? (data as any).balance ?? 0);
     setCurrentBalance(balance);
     try {
       const raw = localStorage.getItem('legend_user');
@@ -79,12 +79,16 @@ export default function RechargePage() {
         const user = JSON.parse(raw);
         if (String(user.id) === userId) {
           user.balance = balance;
+          user.wallet_balance = balance;
+          user.cumulative_income = (data as any).cumulative_income;
+          user.total_earnings = (data as any).total_earnings;
           localStorage.setItem('legend_user', JSON.stringify(user));
         }
       }
     } catch {}
   }, []);
 
+  // FIXED: Poll pesajet_transactions + credit via DB function
   const pollOrderStatus = useCallback(async (id: string, userId: string, reference: string) => {
     pollAttempts.current += 1;
     if (pollAttempts.current > MAX_POLL_ATTEMPTS) {
@@ -93,27 +97,41 @@ export default function RechargePage() {
       return;
     }
     try {
-      // FIX 1: Do NOT filter by user_id - backend may save with different user_id / reference
-      // Try by id first, then by reference, then by id as reference
-      let order: any = null;
-      const byId = await supabase.from('investment_packages').select('status, id').eq('id', id).maybeSingle();
-      if (byId.data) order = byId.data;
-      else if (reference && reference !== id) {
-        const byRef = await supabase.from('investment_packages').select('status, id').eq('id', reference).maybeSingle();
-        if (byRef.data) order = byRef.data;
+      // 1. Try pesajet_transactions first - this is where PesaJet writes
+      let tx: any = null;
+      const queries = [
+        { col: 'transaction_id', val: reference },
+        { col: 'pesajet_id', val: reference },
+        { col: 'order_id', val: reference },
+        { col: 'transaction_id', val: id },
+        { col: 'pesajet_id', val: id },
+        { col: 'order_id', val: id },
+      ];
+      for (const q of queries) {
+        if (!q.val) continue;
+        const res = await supabase.from('pesajet_transactions').select('*').eq(q.col, q.val).maybeSingle();
+        if (res.data) { tx = res.data; break; }
       }
-      // Fallback: search by reference column if your table has it
-      if (!order) {
-        const byRefCol = await supabase.from('investment_packages').select('status, id').eq('reference', reference).maybeSingle().catch(() => ({ data: null }));
-        if ((byRefCol as any)?.data) order = (byRefCol as any).data;
+      // Fallback: latest pending for this user
+      if (!tx) {
+        const fallback = await supabase.from('pesajet_transactions').select('*').eq('user_id', userId).order('created_at', { ascending: false }).limit(1).maybeSingle();
+        if (fallback.data) tx = fallback.data;
       }
 
-      if (order) {
-        const orderStatus = normalizeStatus(order?.status);
-        console.log('POLL - id:', id, 'status:', orderStatus);
+      if (tx) {
+        const orderStatus = normalizeStatus(tx.status);
+        console.log('POLL - tx:', tx.transaction_id, 'status:', orderStatus, 'credited:', tx.credited);
         if (isSuccessfulStatus(orderStatus)) {
-          stopPolling(); await refreshBalance(userId);
-          setStatus('success'); toast.success('Payment confirmed.'); return;
+          // 2. CREDIT - this was missing before, this adds balance + cumulative + records
+          const { data: credit } = await supabase.rpc('credit_pesajet_transaction', {
+            p_transaction_id: tx.transaction_id || tx.pesajet_id || tx.order_id || reference,
+          });
+          console.log('Credit result:', credit);
+          stopPolling();
+          await refreshBalance(userId);
+          setStatus('success');
+          toast.success(`Payment confirmed. +UGX ${Number(tx.amount).toLocaleString()} added`);
+          return;
         }
         if (isFailedStatus(orderStatus)) {
           stopPolling(); setStatus('failed'); toast.error('Payment was not completed.'); return;
@@ -128,7 +146,7 @@ export default function RechargePage() {
       const raw = localStorage.getItem('legend_user');
       if (raw) {
         const user = JSON.parse(raw);
-        setCurrentBalance(Number(user.balance) || 0);
+        setCurrentBalance(Number(user.wallet_balance ?? user.balance) || 0);
         if (user.phone) setPhone(String(user.phone));
         else if (user.phone_number) setPhone(String(user.phone_number));
       }
@@ -155,7 +173,6 @@ export default function RechargePage() {
     setOrderId(newOrderId);
     setStatus('loading');
 
-    // FIX 2: Save local copy IMMEDIATELY - so Status/Records show it even if backend user_id differs
     try {
       const local = JSON.parse(localStorage.getItem('legend_recharge_orders') || '[]');
       local.unshift({
@@ -188,7 +205,6 @@ export default function RechargePage() {
       const finalId = result.order_id || newOrderId;
       activeOrder.current = { id: finalId, userId, reference: newOrderId };
       setOrderId(finalId);
-      // Update local copy with backend's real id
       try {
         const local = JSON.parse(localStorage.getItem('legend_recharge_orders') || '[]');
         const idx = local.findIndex((o: any) => o.id === newOrderId);
@@ -284,4 +300,4 @@ export default function RechargePage() {
       <div className="h-8" />
     </div>
   );
-                                          }
+                          }
