@@ -1,8 +1,28 @@
 import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Info, Shield, ListOrdered, Headphones, CreditCard, Gift, LogOut, ChevronRight, CreditCard as RechargeIcon, ArrowDownToLine, Activity, TrendingUp, UserCircle, Users } from 'lucide-react';
+import {
+  Info,
+  Shield,
+  ListOrdered,
+  Headphones,
+  CreditCard,
+  Gift,
+  LogOut,
+  ChevronRight,
+  CreditCard as RechargeIcon,
+  ArrowDownToLine,
+  Activity,
+  TrendingUp,
+  UserCircle,
+  Users,
+} from 'lucide-react';
 import AppLayout from '@/components/layout/AppLayout';
-import { getCurrentUser, setCurrentUser as saveUser, formatUGX, getFreshBalanceFromSupabase } from '@/lib/storage';
+import {
+  getCurrentUser,
+  setCurrentUser as saveUser,
+  formatUGX,
+  getFreshBalanceFromSupabase,
+} from '@/lib/storage';
 import { supabase } from '@/lib/supabase';
 
 export default function MinePage() {
@@ -17,10 +37,17 @@ export default function MinePage() {
   useEffect(() => {
     const syncBalance = async () => {
       const u = getCurrentUser();
-      if (!u) { navigate('/'); return; }
+      if (!u) {
+        navigate('/');
+        return;
+      }
 
       const noSyncUntil = Number(sessionStorage.getItem('legend_no_sync_until') || 0);
-      if (Date.now() < noSyncUntil) { setIsSyncing(false); loadStats(u); return; }
+      if (Date.now() < noSyncUntil) {
+        setIsSyncing(false);
+        loadStats(u);
+        return;
+      }
 
       try {
         const fresh = await getFreshBalanceFromSupabase(u.id, u.phone);
@@ -30,7 +57,9 @@ export default function MinePage() {
           localStorage.setItem('legend_user', JSON.stringify(updated));
           setUser(updated);
         }
-      } catch (e) { console.log('Mine sync fail', e); }
+      } catch (e) {
+        console.log('Mine sync fail', e);
+      }
       setIsSyncing(false);
       loadStats(u);
     };
@@ -70,7 +99,17 @@ export default function MinePage() {
         .in('user_id', [...ids])
         .limit(500);
 
-      const INCOME_TYPES = ['daily_income', 'gift', 'bonus', 'referral', 'checkin', 'income', 'daily', 'task', 'commission'];
+      const INCOME_TYPES = [
+        'daily_income',
+        'gift',
+        'bonus',
+        'referral',
+        'checkin',
+        'income',
+        'daily',
+        'task',
+        'commission',
+      ];
       let txTotal = 0;
       (txs || []).forEach((t: any) => {
         if (INCOME_TYPES.includes(String(t.type || '').toLowerCase())) {
@@ -89,7 +128,7 @@ export default function MinePage() {
         setUser(updated);
       } catch {}
 
-      // 3. Saved Referral Commissions from DB (commissions table + platform_users.total_commission)
+      // 3. Saved Referral Commissions from DB
       const { data: commRows } = await supabase
         .from('commissions')
         .select('amount')
@@ -162,7 +201,10 @@ export default function MinePage() {
     }
   };
 
-  if (!currentUser) { navigate('/'); return null; }
+  if (!currentUser) {
+    navigate('/');
+    return null;
+  }
 
   const handleSignOut = () => {
     saveUser(null as any);
@@ -187,9 +229,21 @@ export default function MinePage() {
   return (
     <AppLayout>
       {/* Profile Header */}
-      <div className="mx-4 mt-4 rounded-2xl p-5" style={{ background: 'linear-gradient(135deg, #1a1400, #2a2000)', border: '1px solid rgba(201,168,76,0.3)' }}>
+      <div
+        className="mx-4 mt-4 rounded-2xl p-5"
+        style={{
+          background: 'linear-gradient(135deg, #1a1400, #2a2000)',
+          border: '1px solid rgba(201,168,76,0.3)',
+        }}
+      >
         <div className="flex items-center gap-3 mb-4">
-          <div className="w-14 h-14 rounded-full flex items-center justify-center" style={{ background: 'rgba(201,168,76,0.15)', border: '2px solid #c9a84c' }}>
+          <div
+            className="w-14 h-14 rounded-full flex items-center justify-center"
+            style={{
+              background: 'rgba(201,168,76,0.15)',
+              border: '2px solid #c9a84c',
+            }}
+          >
             <div className="flex flex-col gap-0.5">
               <div className="w-4 h-0.5 bg-[#c9a84c] rounded-full" />
               <div className="w-4 h-0.5 bg-[#c9a84c] rounded-full" />
@@ -199,38 +253,45 @@ export default function MinePage() {
           <div>
             <p className="text-white font-bold">{currentUser.phone}</p>
             <div className="flex items-center gap-1.5 mt-1">
-              <span className="text-[10px] font-bold text-black px-2 py-0.5 rounded-full gold-gradient">Lv{currentUser.level || 1}</span>
+              <span className="text-[10px] font-bold text-black px-2 py-0.5 rounded-full gold-gradient">
+                Lv{currentUser.level || 1}
+              </span>
               <span className="text-gray-500 text-xs">Referral: {referralCode}</span>
             </div>
           </div>
         </div>
 
         <div className="mb-3">
-          <p className="text-gray-500 text-xs mb-1">Balance {isSyncing ? '(syncing...)' : ''}</p>
-          <p className="text-[#c9a84c] text-3xl font-black">{formatUGX(currentUser.balance)}</p>
+          <p className="text-gray-500 text-xs mb-1">
+            Balance {isSyncing ? '(syncing...)' : ''}
+          </p>
+          <p className="text-[#c9a84c] text-3xl font-black">
+            {formatUGX(currentUser.balance)}
+          </p>
         </div>
 
         {/* Cumulative + Referral + Team - matches Home */}
         <div className="grid grid-cols-3 gap-2 mb-3">
-          <button onClick={() => navigate('/records')} className="rounded-xl p-2.5 text-center" style={{ background: 'rgba(0,0,0,0.4)' }}>
+          <button
+            onClick={() => navigate('/records')}
+            className="rounded-xl p-2.5 text-center"
+            style={{ background: 'rgba(0,0,0,0.4)' }}
+          >
             <p className="text-white font-black text-[13px]">{formatUGX(cumulative)}</p>
             <p className="text-gray-500 text-[9px] mt-0.5">Cumulative Income</p>
           </button>
-          <button onClick={() => navigate('/team')} className="rounded-xl p-2.5 text-center" style={{ background: 'rgba(0,0,0,0.4)' }}>
+          <button
+            onClick={() => navigate('/team')}
+            className="rounded-xl p-2.5 text-center"
+            style={{ background: 'rgba(0,0,0,0.4)' }}
+          >
             <p className="text-[#c9a84c] font-black text-[13px]">{formatUGX(referralComm)}</p>
             <p className="text-gray-500 text-[9px] mt-0.5">Referral Commission</p>
           </button>
-          <button onClick={() => navigate('/team')} className="rounded-xl p-2.5 text-center" style={{ background: 'rgba(0,0,0,0.4)' }}>
-            <p className="text-white font-black text-[13px]">{teamCount} · {l1Investors} bought</p>
-            <p className="text-gray-500 text-[9px] mt-0.5">My Team</p>
-          </button>
-        </div>
-
-        <div className="grid grid-cols-3 gap-2">
-          {[
-            { icon: RechargeIcon, label: 'Recharge', path: '/recharge' },
-            { icon: ArrowDownToLine, label: 'Withdraw', path: '/withdraw' },
-            { icon: ListOrdered, label: 'Records', path: '/records' },
-          ].map(action => {
-            const Icon = action.icon;
-            return (
+          <button
+            onClick={() => navigate('/team')}
+            className="rounded-xl p-2.5 text-center"
+            style={{ background: 'rgba(0,0,0,0.4)' }}
+          >
+            <p className="text-white font-black text-[13px]">
+              {teamCount} · {l1Investors} bought
