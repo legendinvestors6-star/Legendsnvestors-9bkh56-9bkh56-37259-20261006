@@ -293,5 +293,83 @@ export default function MinePage() {
             className="rounded-xl p-2.5 text-center"
             style={{ background: 'rgba(0,0,0,0.4)' }}
           >
-            <p className="text-white font-black text-[13px]">
-              {teamCount} · {l1Investors} bought
+                        </p>
+            <p className="text-gray-500 text-[9px] mt-0.5">My Team</p>
+          </button>
+        </div>
+
+        {/* Recharge & Withdraw Buttons */}
+        <div className="grid grid-cols-2 gap-3 mt-4">
+          <button
+            onClick={() => navigate('/recharge')}
+            className="flex items-center justify-center gap-2 py-3 rounded-xl font-bold text-black text-sm gold-gradient"
+          >
+            <RechargeIcon className="w-4 h-4" />
+            Recharge
+          </button>
+          <button
+            onClick={() => navigate('/withdraw')}
+            className="flex items-center justify-center gap-2 py-3 rounded-xl font-bold text-[#c9a84c] text-sm"
+            style={{
+              background: 'rgba(201,168,76,0.12)',
+              border: '1px solid rgba(201,168,76,0.35)',
+            }}
+          >
+            <ArrowDownToLine className="w-4 h-4" />
+            Withdraw
+          </button>
+        </div>
+      </div>
+
+      {/* Menu List */}
+      <div
+        className="mx-4 mt-4 rounded-2xl overflow-hidden"
+        style={{
+          background: '#141414',
+          border: '1px solid rgba(255,255,255,0.06)',
+        }}
+      >
+        {menuItems.map((item, idx) => {
+          const Icon = item.icon;
+          return (
+            <button
+              key={item.path}
+              onClick={() => navigate(item.path)}
+              className={`w-full flex items-center justify-between px-4 py-3.5 text-left hover:bg-white/5 transition-colors ${
+                idx !== menuItems.length - 1 ? 'border-b border-white/5' : ''
+              }`}
+            >
+              <div className="flex items-center gap-3">
+                <div
+                  className="w-8 h-8 rounded-lg flex items-center justify-center"
+                  style={{ background: 'rgba(201,168,76,0.12)' }}
+                >
+                  <Icon className="w-4 h-4 text-[#c9a84c]" />
+                </div>
+                <span className="text-gray-200 text-sm font-medium">
+                  {item.label}
+                </span>
+              </div>
+              <ChevronRight className="w-4 h-4 text-gray-500" />
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Sign Out Button */}
+      <div className="mx-4 mt-4 mb-24">
+        <button
+          onClick={handleSignOut}
+          className="w-full flex items-center justify-center gap-2 py-3.5 rounded-2xl font-bold text-red-400 text-sm"
+          style={{
+            background: 'rgba(239,68,68,0.08)',
+            border: '1px solid rgba(239,68,68,0.2)',
+          }}
+        >
+          <LogOut className="w-4 h-4" />
+          Sign Out
+        </button>
+      </div>
+    </AppLayout>
+  );
+}
