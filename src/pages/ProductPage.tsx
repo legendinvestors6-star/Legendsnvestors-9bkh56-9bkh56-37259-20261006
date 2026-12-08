@@ -271,3 +271,187 @@ function ActiveProductCard({
                 <Timer size={10} className="text-[#c9a84c]" />
                 <p className="text-[10px] text-gray-500">Time remaining</p>
               </div>
+  export default function ProductPage() {
+  const navigate = useNavigate();
+  const [currentUser, setCurrentUser] = useState(getCurrentUser());
+  const [userProducts, setUserProducts] = useState<UserProduct[]>([]);
+  const [buying, setBuying] = useState<number | null>(null);
+  const [showMyProducts, setShowMyProducts] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    const load = async () => {
+      try {
+        let user = getCurrentUser();
+        if (!user) {
+          navigate('/login');
+          return;
+        }
+        const freshBalance = await getFreshBalanceFromSupabase(user.id, user.phone);
+        if (cancelled) return;
+        if (freshBalance !== null && freshBalance !== Number(user.balance || 0)) {
+          user = { ...user, balance: freshBalance };
+          localStorage.setItem('legend_user', JSON.stringify(user));
+        }
+        const products = await getUserProductsAsync(user.id, user.phone);
+        if (cancelled) return;
+        setCurrentUser(user);
+        setUserProducts(products);
+        if (products.length > 0) setShowMyProducts(true);
+      } catch (error) {
+        console.error('Failed to load product page:', error);
+        if (!cancelled) {
+          toast.error('Could not load your account or products');
+        }
+      }
+    };
+    void load();
+    return () => {
+      cancelled = true;
+    };
+  }, [navigate]);
+
+  const normalizedProducts = userProducts.map((product) => ({
+    ...product,
+    endDate: product.endDate || new Date(new Date(product.purchaseDate).getTime() + 30 * 24 * 60 * 60 * 1000).toISOString(),
+    status: product.endDate && getRemainingMs(product.endDate) <= 0 ? ('expired' as const) : product.status,
+  }));
+
+  const activeProducts = normalizedProducts.filter((product) => product.status === 'active');
+  const expiredProducts = normalizedProducts.filter((product) => product.status === 'expired');
+
+  const handleBuy = async (
+    productId: number,
+    price: number,
+    dailyIncome: number,
+    term: number,
+    vip: number
+  ) => {
+    if (!currentUser || buying !== null) return;
+    if (!confirm(`Buy VIP${vip} for ${formatUGX(price)}?`)) return;
+    setBuying(productId);
+    try {
+      const result = await purchaseProduct(currentUser.id, productId, price, dailyIncome, term);
+      if (!result.success) {
+        toast.error(result.message);
+        return;
+      }
+      const updatedUser = getCurrentUser();
+      if (updatedUser) setCurrentUser(updatedUser);
+
+      // Automatically credit L1 (27%), L2 (2%), L3 (1%) referral commissions to upline balance & cumulative_income
+      await creditReferralCommissions(
+        updatedUser?.id || currentUser.id,
+        updatedUser?.phone || currentUser.phone,
+        price
+      );
+
+      const nextProducts = await getUserProductsAsync(updatedUser?.id || currentUser.id, updatedUser?.phone || currentUser.phone);
+      setUserProducts(nextProducts);
+      setShowMyProducts(true);
+      toast.success(result.message, { duration: 6000 });
+    } catch (error: any) {
+      console.error('Product purchase failed:', error);
+      toast.error(error?.message || 'Purchase failed');
+    } finally {
+      setBuying(null);
+    }
+  };
+
+  if (!currentUser) return null;
+
+  return (
+    <AppLayout>
+      <div className="px-4 pt-4 pb-2">
+        <h1 className="text-white text-xl font-black flex items-center gap-2">
+          <span className="w-1 h-6 gold-gradient rounded-full inline-block" />
+          Product Center
+        </h1>
+      </div>
+
+      <div className="mx-4 mb-3 rounded-2xl p-4 grid grid-cols-2 gap-3" style={{ background: '#151515', border: '1px solid rgba(201,168,76,0.2)' }}>
+        <div>
+          <p className="text-3xl font-black text-[#c9a84c]">{activeProducts.length}</p>
+          <button onClick={() => setShowMyProducts(!showMyProducts)} className="text-gray-500 text-xs flex items-center gap-1">
+            My products {showMyProducts ? '▲' : '▼'}
+          </button>
+        </div>
+        <div className="text-right">
+          <p className="text-xl font-black text-[#c9a84c]">{formatUGX(currentUser.balance)}</p>
+          <p className="text-gray-500 text-xs">My income {'>'}</p>
+        </div>
+      </div>
+
+      {showMyProducts && normalizedProducts.length > 0 && (
+        <div className="px-4 mb-4">
+          <div className="flex items-center gap-2 mb-3">
+            <Clock size={14} className="text-[#c9a84c]" />
+            <h3 className="text-white font-bold text-sm">My Products</h3>
+            {expiredProducts.length > 0 && (
+              <span className="text-[10px] text-red-400 px-2 py-0.5 rounded-full" style={{ background: 'rgba(239,68,68,0.1)' }}>
+                {expiredProducts.length} expired
+              </span>
+            )}
+          </div>
+          {normalizedProducts.map((userProduct) => {
+            const productDef = PRODUCTS.find((product) => product.id === userProduct.productId);
+            if (!productDef) return null;
+            return <ActiveProductCard key={userProduct.id} userProduct={userProduct} productDef={productDef} />;
+          })}
+        </div>
+      )}
+
+      {showMyProducts && normalizedProducts.length === 0 && (
+        <div className="px-4 mb-4 rounded-2xl p-4 text-center" style={{ background: '#151515', border: '1px dashed #333' }}>
+          <p className="text-gray-500 text-sm">No products yet - buy one below</p>
+        </div>
+      )}
+
+      <div className="px-4">
+        <div className="flex items-center gap-2 mb-3">
+          <ShoppingBag size={14} className="text-[#c9a84c]" />
+          <h3 className="text-white font-bold text-sm">Available Products</h3>
+        </div>
+      </div>
+
+      <div className="px-4 space-y-3 pb-4">
+        {PRODUCTS.map((product, i) => (
+          <div key={product.id} className="rounded-2xl overflow-hidden" style={{ background: '#151515', border: '1px solid #2a2a2a' }}>
+            <div className="flex gap-3 p-4">
+              <div className="relative flex-shrink-0">
+                <img src={BMW_IMAGES[i % BMW_IMAGES.length]} alt={product.name} className="w-24 h-24 rounded-xl object-cover" style={{ border: '1px solid #2a2a2a' }} />
+                <div className="absolute top-1 left-1 text-[9px] font-black text-black px-1.5 py-0.5 rounded-full gold-gradient">VIP{product.vip}</div>
+              </div>
+              <div className="flex-1 min-w-0">
+                <h3 className="text-white font-bold text-sm mb-2">{product.name}</h3>
+                <p className="text-[#c9a84c] font-black text-lg">{formatUGX(product.price)}</p>
+                <div className="mt-1 space-y-0.5">
+                  <div className="flex justify-between text-xs">
+                    <span className="text-gray-500">Term:</span>
+                    <span className="text-white font-medium">{product.term}-day</span>
+                  </div>
+                  <div className="flex justify-between text-xs">
+                    <span className="text-gray-500">Daily income:</span>
+                    <span className="text-[#c9a84c] font-semibold">{formatUGX(product.dailyIncome)}</span>
+                  </div>
+                  <div className="flex justify-between text-xs">
+                    <span className="text-gray-500">Total income:</span>
+                    <span className="text-white font-medium">{formatUGX(product.totalIncome)}</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <button
+              onClick={() => handleBuy(product.id, product.price, product.dailyIncome, product.term, product.vip)}
+              disabled={buying !== null}
+              className="w-full py-3.5 font-bold text-black text-sm gold-gradient disabled:opacity-60 flex items-center justify-center gap-2"
+            >
+              <ShoppingBag size={16} />
+              {buying === product.id ? 'Processing...' : 'BUY NOW'}
+            </button>
+          </div>
+        ))}
+      </div>
+    </AppLayout>
+  );
+      }
