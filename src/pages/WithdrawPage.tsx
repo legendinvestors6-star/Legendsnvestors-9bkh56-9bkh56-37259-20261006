@@ -282,3 +282,67 @@ export default function WithdrawPage() {
             <div
               className="flex items-center rounded-xl px-4 py-3.5"
               style={{ background: '#1e1e1e', border: '1.5px solid #333' }}
+            >
+              <span className="text-[#c9a84c] font-bold mr-2">UGX</span>
+              <input
+                type="number"
+                value={amount}
+                onChange={(e) => setAmount(e.target.value)}
+                placeholder="Please enter withdrawal amount"
+                className="flex-1 outline-none text-sm text-white bg-transparent placeholder-gray-600"
+              />
+            </div>
+            <div className="flex justify-between mt-2 text-xs text-gray-600">
+              <span>
+                Received:{' '}
+                <strong className="text-white">
+                  {formatUGX(received > 0 ? received : 0)}
+                </strong>
+              </span>
+              <span>
+                Fee:{' '}
+                <strong className="text-white">
+                  {(WITHDRAWAL_FEE_RATE * 100).toFixed(0)}%
+                </strong>
+              </span>
+            </div>
+          </div>
+
+          <button
+            onClick={handleWithdraw}
+            className="w-full py-4 rounded-xl font-bold text-black text-base"
+            style={{ background: '#c9a84c' }}
+          >
+            Confirm
+          </button>
+        </div>
+
+        <div
+          className="rounded-2xl p-4"
+          style={{ background: '#151515', border: '1px solid #2a2a2a' }}
+        >
+          <div className="space-y-2 text-sm text-gray-500">
+            <p>
+              1. The minimum withdrawal amount is{' '}
+              <strong className="text-[#c9a84c]">{formatUGX(MIN_WITHDRAWAL)}</strong>
+            </p>
+            <p>
+              2. The withdrawal fee is {(WITHDRAWAL_FEE_RATE * 100).toFixed(0)}% of the
+              withdrawal amount.
+            </p>
+            <p>
+              3. You can make a withdrawal at any time; funds will be credited within 4 to
+              24 hours.
+            </p>
+            <p>
+              4. You must have at least one{' '}
+              <strong className="text-[#c9a84c]">active product</strong> to enable the
+              withdrawal function.
+            </p>
+            <p>5. Balance will be deducted only after Admin approves your withdrawal.</p>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
