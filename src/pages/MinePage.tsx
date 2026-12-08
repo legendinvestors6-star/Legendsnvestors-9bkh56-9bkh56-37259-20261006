@@ -293,9 +293,12 @@ export default function MinePage() {
             className="rounded-xl p-2.5 text-center"
             style={{ background: 'rgba(0,0,0,0.4)' }}
           >
-                        </p>
+            <p className="text-white font-black text-[13px]">
+              {teamCount} · {l1Investors} bought
+            </p>
             <p className="text-gray-500 text-[9px] mt-0.5">My Team</p>
           </button>
+
         </div>
 
         {/* Recharge & Withdraw Buttons */}
