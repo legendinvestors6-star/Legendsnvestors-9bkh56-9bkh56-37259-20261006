@@ -265,11 +265,17 @@ function ActiveProductCard({
             </div>
           </div>
 
-          {!expired ? (
-            <div className="rounded-xl p-2" style={{ background: 'rgba(0,0,0,0.4)' }}>
-              <div className="flex items-center gap-1 mb-1">
-                <Timer size={10} className="text-[#c9a84c]" />
-      <p className="text-[10px] text-gray-500">Time remaining</p>
+     {!expired && (
+        <div className="px-4 pb-3">
+          <div className="flex justify-between text-[10px] text-gray-600 mb-1">
+            <span>Progress</span>
+            <span>{(100 - percent).toFixed(1)}% elapsed</span>
+          </div>
+          <div className="h-1.5 rounded-full overflow-hidden" style={{ background: '#1e1e1e' }}>
+            <div className="h-full rounded-full gold-gradient" style={{ width: `${100 - percent}%` }} />
+          </div>
+        </div>
+      )}
     </div>
   );
 }
