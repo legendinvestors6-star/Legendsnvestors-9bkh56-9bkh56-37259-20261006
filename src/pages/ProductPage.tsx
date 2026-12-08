@@ -265,7 +265,41 @@ function ActiveProductCard({
             </div>
           </div>
 
-     {!expired && (
+          {!expired ? (
+            <div className="rounded-xl p-2" style={{ background: 'rgba(0,0,0,0.4)' }}>
+              <div className="flex items-center gap-1 mb-1">
+                <Timer size={10} className="text-[#c9a84c]" />
+                <p className="text-[10px] text-gray-500">Time remaining</p>
+              </div>
+              <div className="flex gap-1">
+                {[
+                  { val: days, unit: 'd' },
+                  { val: hours, unit: 'h' },
+                  { val: mins, unit: 'm' },
+                  { val: secs, unit: 's' },
+                ].map((item, i) => (
+                  <div key={i} className="flex items-end gap-0.5">
+                    <div
+                      className="w-7 h-7 rounded-lg flex items-center justify-center font-black text-sm tabular-nums"
+                      style={{ background: 'rgba(201,168,76,0.15)', color: '#c9a84c', border: '1px solid rgba(201,168,76,0.3)' }}
+                    >
+                      {String(item.val).padStart(2, '0')}
+                    </div>
+                    <span className="text-gray-600 text-[9px] mb-0.5">{item.unit}</span>
+                    {i < 3 && <span className="text-[#c9a84c] font-bold text-xs mb-0.5 mx-0.5">:</span>}
+                  </div>
+                ))}
+              </div>
+            </div>
+          ) : (
+            <div className="rounded-xl p-2 text-center" style={{ background: 'rgba(239,68,68,0.06)' }}>
+              <p className="text-red-400 text-xs font-semibold">Term ended</p>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {!expired && (
         <div className="px-4 pb-3">
           <div className="flex justify-between text-[10px] text-gray-600 mb-1">
             <span>Progress</span>
