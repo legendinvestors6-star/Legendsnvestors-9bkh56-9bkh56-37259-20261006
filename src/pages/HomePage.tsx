@@ -372,3 +372,25 @@ export default function HomePage() {
       <div className="px-4 mt-4">
         <div className="rounded-2xl p-4" style={{ background: '#151515', border: '1px solid #2a2a2a' }}>
           <div className="flex items-center justify-between mb-3">
+            <h3 className="font-bold text-white text-sm flex items-center gap-2"><span className="w-1 h-4 gold-gradient rounded-full inline-block" />Product Center</h3>
+            <button onClick={() => navigate('/product')} className="flex items-center text-[#c9a84c] text-xs">View All <ChevronRight size={12} /></button>
+          </div>
+          <div className="grid grid-cols-2 gap-3 mb-3">
+            <div className="rounded-xl p-3 text-center" style={{ background: 'rgba(201,168,76,0.1)', border: '1px solid rgba(201,168,76,0.2)' }}><p className="text-2xl font-black text-[#c9a84c]">{activeProducts.length}</p><p className="text-gray-500 text-xs">My Products</p></div>
+            <div className="rounded-xl p-3 text-center" style={{ background: 'rgba(201,168,76,0.1)', border: '1px solid rgba(201,168,76,0.2)' }}><p className="text-base font-black text-[#c9a84c]">{formatUGX(referralCommission)}</p><p className="text-gray-500 text-xs">Referral Commission</p></div>
+          </div>
+          <div className="space-y-2">
+            {PRODUCTS.slice(0, 3).map(product => (
+              <div key={product.id} className="flex items-center justify-between p-3 rounded-xl" style={{ background: '#1e1e1e', border: '1px solid #2a2a2a' }}>
+                <div><div className="flex items-center gap-1.5 mb-0.5"><span className="text-[9px] font-bold text-black px-1.5 py-0.5 rounded gold-gradient">VIP{product.vip}</span><p className="text-white text-xs font-semibold">Legend One BMW</p></div><p className="text-[#c9a84c] font-bold text-sm">{formatUGX(product.price)}</p></div>
+                <button onClick={() => navigate('/product')} className="text-[10px] font-bold text-black px-3 py-1.5 rounded-xl gold-gradient">BUY NOW</button>
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+      <div className="h-4" />
+    </AppLayout>
+  );
+}
+
