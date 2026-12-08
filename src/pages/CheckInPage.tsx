@@ -3,7 +3,7 @@ import { ChevronLeft, Calendar } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { toast } from 'sonner';
 import { getCurrentUser, formatUGX } from '@/lib/storage';
-import { supabase } from '@/lib/supabase'; // <- change this to your supabase client path if different, e.g. '@/integrations/supabase/client'
+import { supabase } from '@/lib/supabase';
 
 export default function CheckInPage() {
   const navigate = useNavigate();
@@ -29,16 +29,20 @@ export default function CheckInPage() {
         return;
       }
 
-      // 2. Update local user to match DB - so Home shows new balance immediately
+      // 2. FIXED: Update local user - Balance + Cumulative + Records
+      // Before it only updated balance, so Home showed Cumulative stuck at 10,000
       const updatedUser = {
         ...user,
         balance: (user.balance || 0) + 300,
         wallet_balance: (user.wallet_balance || 0) + 300,
+        // Cumulative - ADDED
+        cumulative_income: (user.cumulative_income || 0) + 300,
+        total_earnings: (user.total_earnings || 0) + 300,
+        total_income: (user.total_income || 0) + 300,
         lastCheckIn: today,
         checkInDays: (user.checkInDays || 0) + 1,
       };
       localStorage.setItem('legend_user', JSON.stringify(updatedUser));
-      // If you have other user keys, update them too:
       const allUsers = JSON.parse(localStorage.getItem('legend_users') || '[]');
       const idx = allUsers.findIndex((u: any) => u.id === user.id);
       if (idx >= 0) {
@@ -58,7 +62,6 @@ export default function CheckInPage() {
 
   return (
     <div className="app-container min-h-screen" style={{ background: '#0a0a0a' }}>
-      {/* Header */}
       <div className="flex items-center gap-3 p-4" style={{ background: '#111111', borderBottom: '1px solid #2a2a2a' }}>
         <button onClick={() => navigate(-1)} className="w-8 h-8 rounded-xl flex items-center justify-center" style={{ background: '#1e1e1e' }}>
           <ChevronLeft size={18} className="text-gray-400" />
@@ -66,7 +69,6 @@ export default function CheckInPage() {
         <h1 className="text-white font-bold text-lg">Daily Check-in</h1>
       </div>
 
-      {/* Main Check-in Card */}
       <div className="mx-4 mt-4 rounded-2xl overflow-hidden" style={{ background: 'linear-gradient(135deg, #1a1400, #2a2000)', border: '1px solid rgba(201,168,76,0.3)' }}>
         <div className="p-5 flex gap-4 items-center">
           <img src="https://images.unsplash.com/photo-1603584173870-7f23fdae1b7a?w=100&h=100&fit=crop" alt="" className="w-24 h-24 rounded-xl object-cover" style={{ border: '2px solid rgba(201,168,76,0.3)' }} />
@@ -87,7 +89,6 @@ export default function CheckInPage() {
         </div>
       </div>
 
-      {/* Check-in Button */}
       <div className="mx-4 mt-4">
         <button
           onClick={handleCheckIn} disabled={hasCheckedIn || loading}
@@ -104,7 +105,6 @@ export default function CheckInPage() {
         )}
       </div>
 
-      {/* Rules */}
       <div className="mx-4 mt-4 rounded-2xl p-4" style={{ background: '#151515', border: '1px solid #2a2a2a' }}>
         <h3 className="font-bold text-white mb-3 flex items-center gap-2 text-sm">
           <Calendar size={15} className="text-[#c9a84c]" /> Check-in Rules
@@ -116,7 +116,6 @@ export default function CheckInPage() {
         </div>
       </div>
 
-      {/* Accumulated */}
       <div className="mx-4 mt-4 rounded-2xl p-4" style={{ background: 'rgba(201,168,76,0.08)', border: '1px solid rgba(201,168,76,0.2)' }}>
         <p className="text-gray-500 text-xs mb-1">Accumulated Check-in Bonus</p>
         <p className="text-[#c9a84c] text-2xl font-black">{formatUGX(user.checkInDays * 300)}</p>
@@ -124,4 +123,4 @@ export default function CheckInPage() {
       </div>
     </div>
   );
-      }
+            }
