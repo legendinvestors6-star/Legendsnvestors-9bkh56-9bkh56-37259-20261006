@@ -282,7 +282,7 @@ export default function WithdrawPage() {
             <div
               className="flex items-center rounded-xl px-4 py-3.5"
               style={{ background: '#1e1e1e', border: '1.5px solid #333' }}
-          <div className="mb-4">
+                        <div className="mb-4">
             <p className="text-gray-500 text-sm mb-2">Withdrawal amount</p>
             <div
               className="flex items-center rounded-xl px-4 py-3.5"
