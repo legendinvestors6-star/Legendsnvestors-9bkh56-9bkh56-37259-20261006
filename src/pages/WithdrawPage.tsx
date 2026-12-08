@@ -4,7 +4,7 @@ import { useNavigate } from 'react-router-dom';
 import { toast } from 'sonner';
 import { supabase } from '@/lib/supabase';
 
-const formatUGX = (n: number) => `UGX ${Number(n||0).toLocaleString()}`;
+const formatUGX = (n: number) => `UGX ${Number(n || 0).toLocaleString()}`;
 const MIN_WITHDRAWAL = 9000;
 const WITHDRAWAL_FEE_RATE = 0.16;
 
@@ -13,7 +13,9 @@ function getCurrentUserId(): string | null {
     const raw = localStorage.getItem('legend_user');
     if (raw) return JSON.parse(raw).id;
     return localStorage.getItem('legend_current_user');
-  } catch { return null; }
+  } catch {
+    return null;
+  }
 }
 
 function getCurrentUserData(): any {
@@ -34,44 +36,65 @@ export default function WithdrawPage() {
     const load = async () => {
       const rawUser = getCurrentUserData();
       const userId = getCurrentUserId();
-      if (!userId && !rawUser?.phone) { navigate('/login'); return; }
+      if (!userId && !rawUser?.phone) {
+        navigate('/login');
+        return;
+      }
       const phone = rawUser?.phone || rawUser?.phone_number || '';
 
+      const cleanDigits = (p: string) => {
+        const d = String(p || '').replace(/\D/g, '');
+        return d.startsWith('256') ? d.slice(3) : d.startsWith('0') ? d.slice(1) : d;
+      };
+      const core = cleanDigits(phone);
+      const variants = core
+        ? Array.from(new Set([phone, core, `0${core}`, `256${core}`, `+256${core}`]))
+        : [phone].filter(Boolean);
+
       let ids: string[] = [];
-      if (userId) ids.push(userId);
+      if (userId) ids.push(String(userId));
 
       let user: any = rawUser;
       try {
-        if (phone) {
-          const [u1, u2] = await Promise.all([
-            supabase.from('platform_users').select('*').eq('phone', phone).maybeSingle(),
-            supabase.from('users').select('*').eq('phone', phone).maybeSingle(),
-          ]);
-          // FIX: platform_users is the source of truth - check it FIRST
-          // u1 = platform_users (correct balance 10,000)
-          // u2 = users (stale balance 40,000 - ignore for balance)
-          if (u1.data) {
-            user = {
-              ...u1.data,
-              balance: Number(u1.data.wallet_balance ?? u1.data.balance ?? 0),
-              bankCard: rawUser?.bankCard || u1.data.bankCard || u1.data.bank_card || null,
-              id: u1.data.id,
-              phone
-            };
-          } else if (u2.data) {
-            user = {
-              ...u2.data,
-              balance: Number(u2.data.wallet_balance ?? u2.data.balance ?? 0),
-              bankCard: rawUser?.bankCard || u2.data.bankCard || u2.data.bank_card || null,
-              id: u2.data.id,
-              phone
-            };
-          }
-          if (u1.data?.id) ids.push(String(u1.data.id));
-          if (u2.data?.id) ids.push(String(u2.data.id));
-        } else if (userId) {
-          const { data } = await supabase.from('platform_users').select('*').eq('id', userId).maybeSingle();
-          if (data) user = { ...data, balance: Number(data.wallet_balance ?? data.balance ?? 0), bankCard: rawUser?.bankCard || data.bankCard || data.bank_card || null, id: data.id };
+        const [{ data: puById }, { data: puRows }, { data: uRows }] = await Promise.all([
+          userId
+            ? supabase.from('platform_users').select('*').eq('id', userId).maybeSingle()
+            : { data: null },
+          variants.length
+            ? supabase.from('platform_users').select('*').in('phone', variants)
+            : { data: [] },
+          variants.length
+            ? supabase.from('users').select('*').in('phone', variants)
+            : { data: [] },
+        ]);
+
+        const allPu = [puById, ...(puRows || [])].filter(Boolean);
+        const allU = (uRows || []).filter(Boolean);
+        allPu.forEach((r: any) => r?.id && ids.push(String(r.id)));
+        allU.forEach((r: any) => r?.id && ids.push(String(r.id)));
+
+        const primary = allPu[0] || allU[0];
+        const freshBalance = Math.max(
+          Number(rawUser?.balance || 0),
+          ...allPu.map((r: any) =>
+            Math.max(Number(r?.balance || 0), Number(r?.wallet_balance || 0))
+          ),
+          ...allU.map((r: any) =>
+            Math.max(Number(r?.balance || 0), Number(r?.wallet_balance || 0))
+          )
+        );
+
+        if (primary || freshBalance > 0) {
+          user = {
+            ...(primary || rawUser),
+            balance: freshBalance,
+            bankCard: rawUser?.bankCard || primary?.bankCard || primary?.bank_card || null,
+            id: primary?.id || userId,
+            phone: primary?.phone || phone,
+          };
+          try {
+            localStorage.setItem('legend_user', JSON.stringify({ ...rawUser, ...user }));
+          } catch {}
         }
       } catch {}
 
@@ -80,14 +103,22 @@ export default function WithdrawPage() {
 
       try {
         if (ids.length > 0) {
-          const { data: products, error } = await supabase.from('user_products').select('*').in('user_id', ids);
+          const { data: products, error } = await supabase
+            .from('user_products')
+            .select('*')
+            .in('user_id', ids);
           if (!error && products) {
             setUserProducts(products);
             return;
           }
         }
         const local = JSON.parse(localStorage.getItem('legend_user_products') || '[]');
-        setUserProducts(local.filter((p: any) => p.userId === userId || ids.includes(String(p.userId || p.user_id || ''))));
+        setUserProducts(
+          local.filter(
+            (p: any) =>
+              p.userId === userId || ids.includes(String(p.userId || p.user_id || ''))
+          )
+        );
       } catch {
         const local = JSON.parse(localStorage.getItem('legend_user_products') || '[]');
         setUserProducts(local.filter((p: any) => p.userId === userId));
@@ -98,7 +129,9 @@ export default function WithdrawPage() {
 
   if (!currentUser) return null;
 
-  const hasActiveProduct = userProducts.some((p) => String(p.status || '').toLowerCase() === 'active');
+  const hasActiveProduct = userProducts.some(
+    (p) => String(p.status || '').toLowerCase() === 'active'
+  );
   const numAmount = parseInt(amount) || 0;
   const fee = Math.floor(numAmount * WITHDRAWAL_FEE_RATE);
   const received = numAmount - fee;
@@ -127,7 +160,8 @@ export default function WithdrawPage() {
     }
 
     try {
-      const orderId = Math.random().toString(36).slice(2, 11) + Date.now().toString(36);
+      const orderId =
+        Math.random().toString(36).slice(2, 11) + Date.now().toString(36);
 
       const { error: orderError } = await supabase.from('withdraw_orders').insert({
         id: orderId,
@@ -138,7 +172,7 @@ export default function WithdrawPage() {
         fee: fee,
         bank_card: currentUser.bankCard || currentUser.bank_card,
         status: 'pending',
-        created_at: new Date().toISOString()
+        created_at: new Date().toISOString(),
       });
 
       if (orderError) {
@@ -146,7 +180,9 @@ export default function WithdrawPage() {
         return;
       }
 
-      const localOrders = JSON.parse(localStorage.getItem('legend_withdraw_orders') || '[]');
+      const localOrders = JSON.parse(
+        localStorage.getItem('legend_withdraw_orders') || '[]'
+      );
       localOrders.unshift({
         id: orderId,
         userId: currentUser.id,
@@ -161,11 +197,13 @@ export default function WithdrawPage() {
         bank_card: currentUser.bankCard,
         status: 'pending',
         createdAt: new Date().toISOString(),
-        created_at: new Date().toISOString()
+        created_at: new Date().toISOString(),
       });
       localStorage.setItem('legend_withdraw_orders', JSON.stringify(localOrders));
 
-      toast.success('Withdrawal submitted! Waiting for admin approval. Balance will be deducted after approval.');
+      toast.success(
+        'Withdrawal submitted! Waiting for admin approval. Balance will be deducted after approval.'
+      );
       navigate('/records');
     } catch (error: any) {
       toast.error(error?.message || 'Withdrawal failed');
@@ -174,37 +212,63 @@ export default function WithdrawPage() {
 
   return (
     <div className="app-container min-h-screen" style={{ background: '#0a0a0a' }}>
-      <div className="flex items-center gap-3 p-4" style={{ background: '#111111', borderBottom: '1px solid #2a2a2a' }}>
-        <button onClick={() => navigate(-1)} className="w-8 h-8 rounded-xl flex items-center justify-center" style={{ background: '#1e1e1e' }}>
+      <div
+        className="flex items-center gap-3 p-4"
+        style={{ background: '#111111', borderBottom: '1px solid #2a2a2a' }}
+      >
+        <button
+          onClick={() => navigate(-1)}
+          className="w-8 h-8 rounded-xl flex items-center justify-center"
+          style={{ background: '#1e1e1e' }}
+        >
           <ChevronLeft size={18} className="text-gray-400" />
         </button>
         <h1 className="text-white font-bold text-lg flex-1">Withdrawal</h1>
-        <button onClick={() => navigate('/withdraw-status')} className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold" style={{ background: 'rgba(201,168,76,0.1)', border: '1px solid rgba(201,168,76,0.25)', color: '#c9a84c' }}>
+        <button
+          onClick={() => navigate('/withdraw-status')}
+          className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold"
+          style={{
+            background: 'rgba(201,168,76,0.1)',
+            border: '1px solid rgba(201,168,76,0.25)',
+            color: '#c9a84c',
+          }}
+        >
           <Activity size={13} /> History
         </button>
       </div>
 
       <div className="px-4 mt-4 space-y-4">
-        <div className="rounded-2xl p-5" style={{ background: '#151515', border: '1px solid #2a2a2a' }}>
+        <div
+          className="rounded-2xl p-5"
+          style={{ background: '#151515', border: '1px solid #2a2a2a' }}
+        >
           <div className="mb-5">
             <p className="text-gray-500 text-sm">Current balance</p>
             <div className="flex items-center gap-2 mt-1">
               <div className="flex flex-col gap-0.5">
-                <div className="w-5 h-0.5 rounded-full" style={{background:'#c9a84c'}} />
-                <div className="w-5 h-0.5 rounded-full" style={{background:'#c9a84c'}} />
-                <div className="w-5 h-0.5 rounded-full" style={{background:'#c9a84c'}} />
+                <div className="w-5 h-0.5 rounded-full" style={{ background: '#c9a84c' }} />
+                <div className="w-5 h-0.5 rounded-full" style={{ background: '#c9a84c' }} />
+                <div className="w-5 h-0.5 rounded-full" style={{ background: '#c9a84c' }} />
               </div>
-              <p className="text-3xl font-black text-white">{formatUGX(currentUser.balance)}</p>
+              <p className="text-3xl font-black text-white">
+                {formatUGX(currentUser.balance)}
+              </p>
             </div>
           </div>
 
           <div className="mb-4">
             <p className="text-gray-500 text-sm mb-2">Please select your bank card</p>
-            <button onClick={() => navigate('/bind-card')} className="w-full flex items-center justify-between rounded-xl px-4 py-3 transition-colors" style={{ background: '#1e1e1e', border: '1.5px solid #333' }}>
+            <button
+              onClick={() => navigate('/bind-card')}
+              className="w-full flex items-center justify-between rounded-xl px-4 py-3 transition-colors"
+              style={{ background: '#1e1e1e', border: '1.5px solid #333' }}
+            >
               <div className="flex items-center gap-2 text-gray-500">
                 <ArrowDownToLine size={16} className="text-[#c9a84c]" />
                 {currentUser.bankCard ? (
-                  <span className="text-gray-300 font-medium text-sm">{currentUser.bankCard.bank} - {currentUser.bankCard.accountNumber}</span>
+                  <span className="text-gray-300 font-medium text-sm">
+                    {currentUser.bankCard.bank} - {currentUser.bankCard.accountNumber}
+                  </span>
                 ) : (
                   <span className="text-gray-600 text-sm">______ - ____________</span>
                 )}
@@ -215,25 +279,71 @@ export default function WithdrawPage() {
 
           <div className="mb-4">
             <p className="text-gray-500 text-sm mb-2">Withdrawal amount</p>
-            <div className="flex items-center rounded-xl px-4 py-3.5" style={{ background: '#1e1e1e', border: '1.5px solid #333' }}>
+            <div
+              className="flex items-center rounded-xl px-4 py-3.5"
+              style={{ background: '#1e1e1e', border: '1.5px solid #333' }}
+          <div className="mb-4">
+            <p className="text-gray-500 text-sm mb-2">Withdrawal amount</p>
+            <div
+              className="flex items-center rounded-xl px-4 py-3.5"
+              style={{ background: '#1e1e1e', border: '1.5px solid #333' }}
+            >
               <span className="text-[#c9a84c] font-bold mr-2">UGX</span>
-              <input type="number" value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="Please enter withdrawal amount" className="flex-1 outline-none text-sm text-white bg-transparent placeholder-gray-600" />
+              <input
+                type="number"
+                value={amount}
+                onChange={(e) => setAmount(e.target.value)}
+                placeholder="Please enter withdrawal amount"
+                className="flex-1 outline-none text-sm text-white bg-transparent placeholder-gray-600"
+              />
             </div>
             <div className="flex justify-between mt-2 text-xs text-gray-600">
-              <span>Received: <strong className="text-white">{formatUGX(received > 0 ? received : 0)}</strong></span>
-              <span>Fee: <strong className="text-white">{(WITHDRAWAL_FEE_RATE * 100).toFixed(0)}%</strong></span>
+              <span>
+                Received:{' '}
+                <strong className="text-white">
+                  {formatUGX(received > 0 ? received : 0)}
+                </strong>
+              </span>
+              <span>
+                Fee:{' '}
+                <strong className="text-white">
+                  {(WITHDRAWAL_FEE_RATE * 100).toFixed(0)}%
+                </strong>
+              </span>
             </div>
           </div>
 
-          <button onClick={handleWithdraw} className="w-full py-4 rounded-xl font-bold text-black text-base" style={{background:'#c9a84c'}}>Confirm</button>
+          <button
+            onClick={handleWithdraw}
+            className="w-full py-4 rounded-xl font-bold text-black text-base"
+            style={{ background: '#c9a84c' }}
+          >
+            Confirm
+          </button>
         </div>
 
-        <div className="rounded-2xl p-4" style={{ background: '#151515', border: '1px solid #2a2a2a' }}>
+        <div
+          className="rounded-2xl p-4"
+          style={{ background: '#151515', border: '1px solid #2a2a2a' }}
+        >
           <div className="space-y-2 text-sm text-gray-500">
-            <p>1. The minimum withdrawal amount is <strong className="text-[#c9a84c]">{formatUGX(MIN_WITHDRAWAL)}</strong></p>
-            <p>2. The withdrawal fee is {(WITHDRAWAL_FEE_RATE * 100).toFixed(0)}% of the withdrawal amount.</p>
-            <p>3. You can make a withdrawal at any time; funds will be credited within 4 to 24 hours.</p>
-            <p>4. You must have at least one <strong className="text-[#c9a84c]">active product</strong> to enable the withdrawal function.</p>
+            <p>
+              1. The minimum withdrawal amount is{' '}
+              <strong className="text-[#c9a84c]">{formatUGX(MIN_WITHDRAWAL)}</strong>
+            </p>
+            <p>
+              2. The withdrawal fee is {(WITHDRAWAL_FEE_RATE * 100).toFixed(0)}% of the
+              withdrawal amount.
+            </p>
+            <p>
+              3. You can make a withdrawal at any time; funds will be credited within 4 to
+              24 hours.
+            </p>
+            <p>
+              4. You must have at least one{' '}
+              <strong className="text-[#c9a84c]">active product</strong> to enable the
+              withdrawal function.
+            </p>
             <p>5. Balance will be deducted only after Admin approves your withdrawal.</p>
           </div>
         </div>
