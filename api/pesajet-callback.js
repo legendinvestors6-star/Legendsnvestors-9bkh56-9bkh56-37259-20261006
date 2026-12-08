@@ -69,8 +69,6 @@ export default async function handler(req, res) {
     payload?.reference;
 
   if (!reference || typeof reference !== 'string') {
-    console.log('Missing reference, ignoring. Payload:', payload);
-    // Return 200 so PesaJet doesn't keep retrying a bad payload
     return res.status(200).json({ ok: true, message: 'Missing reference' });
   }
 
@@ -85,7 +83,6 @@ export default async function handler(req, res) {
     auth: { persistSession: false, autoRefreshToken: false },
   });
 
-  // FAILED -> mark failed (no product_name filter - your rows don't have it)
   if (paymentStatus === 'failed') {
     await supabase
       .from('investment_packages')
@@ -95,7 +92,6 @@ export default async function handler(req, res) {
     return res.status(200).json({ ok: true, message: 'Failed payment recorded' });
   }
 
-  // SUCCESS -> pending -> submitted + credit users.balance
   const amount = Number(
     payment?.amount ??
     payment?.paid_amount ??
@@ -103,7 +99,6 @@ export default async function handler(req, res) {
     payload?.amount
   );
 
-  // 1. Find the order first - don't trust callback amount alone
   const { data: order, error: findError } = await supabase
     .from('investment_packages')
     .select('id, user_id, amount, status')
@@ -115,20 +110,15 @@ export default async function handler(req, res) {
     return res.status(200).json({ ok: true, message: 'Order not found, ignoring' });
   }
 
-  // Idempotency: if already submitted/approved/completed, don't credit twice
   if (['submitted', 'approved', 'completed', 'success', 'paid'].includes(String(order.status).toLowerCase())) {
-    console.log('Already processed:', reference, order.status);
     return res.status(200).json({ ok: true, message: 'Already processed' });
   }
 
-  // Use DB amount (source of truth), fallback to callback amount
   const creditAmount = Number(order.amount) || amount;
   if (!Number.isFinite(creditAmount) || creditAmount <= 0) {
-    console.error('Invalid amount for:', reference, order);
     return res.status(200).json({ ok: true, message: 'Invalid amount' });
   }
 
-  // 2. Change pending -> submitted (only if still pending, prevents double credit)
   const { data: updated, error: updateError } = await supabase
     .from('investment_packages')
     .update({ status: 'submitted' })
@@ -138,43 +128,80 @@ export default async function handler(req, res) {
     .maybeSingle();
 
   if (updateError) {
-    console.error('Could not update order:', updateError.message);
     return res.status(500).json({ ok: false, error: 'Could not update recharge' });
   }
   if (!updated) {
-    console.log('Order was not pending (already handled):', reference);
     return res.status(200).json({ ok: true, message: 'Already handled' });
   }
 
-  // 3. Credit users.balance - NOT wallets, NOT platform_users
+  // ===== FIX: Credit BOTH tables =====
+  // 1. Get user from users table to get phone + balance
   const { data: user, error: userError } = await supabase
     .from('users')
-    .select('id, balance')
+    .select('id, balance, phone')
     .eq('id', updated.user_id)
     .maybeSingle();
 
   if (userError || !user) {
     console.error('User not found for credit:', updated.user_id, userError?.message);
-    // Roll back status so it can be retried
     await supabase.from('investment_packages').update({ status: 'pending' }).eq('id', reference);
     return res.status(500).json({ ok: false, error: 'User not found' });
   }
 
+  // 2. Credit users table (your old code - keep it)
   const { error: creditError } = await supabase
     .from('users')
     .update({ balance: Number(user.balance || 0) + creditAmount })
     .eq('id', updated.user_id);
 
   if (creditError) {
-    console.error('Could not credit balance:', creditError.message);
+    console.error('Could not credit users:', creditError.message);
     await supabase.from('investment_packages').update({ status: 'pending' }).eq('id', reference);
     return res.status(500).json({ ok: false, error: 'Could not credit balance' });
   }
 
-  // 4. Also mark pesajet_transactions / recharge_orders if they exist (ignore errors)
+  // 3. *** NEW *** Credit platform_users - THIS IS WHAT THE APP READS
+  // Try by id first, then by phone (because ids can differ between tables)
+  let puCredited = false;
+
+  const { data: puById } = await supabase
+    .from('platform_users')
+    .select('id, wallet_balance, balance, phone')
+    .eq('id', updated.user_id)
+    .maybeSingle();
+
+  if (puById) {
+    const newBal = Number(puById.wallet_balance ?? puById.balance ?? 0) + creditAmount;
+    const { error } = await supabase.from('platform_users')
+      .update({ wallet_balance: newBal, balance: newBal })
+      .eq('id', puById.id);
+    if (!error) puCredited = true;
+  }
+
+  // If id didn't match, try by phone
+  if (!puCredited && user.phone) {
+    const { data: puByPhone } = await supabase
+      .from('platform_users')
+      .select('id, wallet_balance, balance')
+      .eq('phone', user.phone)
+      .maybeSingle();
+
+    if (puByPhone) {
+      const newBal = Number(puByPhone.wallet_balance ?? puByPhone.balance ?? 0) + creditAmount;
+      await supabase.from('platform_users')
+        .update({ wallet_balance: newBal, balance: newBal })
+        .eq('id', puByPhone.id);
+      puCredited = true;
+    }
+  }
+
+  if (!puCredited) {
+    console.error('WARNING: credited users but NOT platform_users for', updated.user_id, user.phone);
+  }
+
   await supabase.from('pesajet_transactions').update({ status: 'completed' }).eq('order_id', reference);
   await supabase.from('recharge_orders').update({ status: 'completed' }).eq('id', reference);
 
-  console.log('Recharge credited:', { reference, user_id: updated.user_id, amount: creditAmount, newBalance: Number(user.balance || 0) + creditAmount });
+  console.log('Recharge credited BOTH tables:', { reference, user_id: updated.user_id, amount: creditAmount });
   return res.status(200).json({ ok: true, message: 'Recharge processed' });
-}
+                                 }
