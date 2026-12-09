@@ -1,6 +1,12 @@
 import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { ShoppingBag, Clock, CheckCircle, XCircle, Timer } from 'lucide-react';
+import {
+  ShoppingBag,
+  Clock,
+  CheckCircle,
+  XCircle,
+  Timer,
+} from 'lucide-react';
 import AppLayout from '@/components/layout/AppLayout';
 import {
   getCurrentUser,
@@ -25,29 +31,71 @@ function getRemainingMs(endDate: string): number {
   return Math.max(0, new Date(endDate).getTime() - Date.now());
 }
 
-function getRemainingPercent(purchaseDate: string, endDate: string): number {
-  const total = new Date(endDate).getTime() - new Date(purchaseDate).getTime();
+function getRemainingPercent(
+  purchaseDate: string,
+  endDate: string,
+): number {
+  const total =
+    new Date(endDate).getTime() -
+    new Date(purchaseDate).getTime();
+
   if (!Number.isFinite(total) || total <= 0) return 0;
-  const elapsed = Date.now() - new Date(purchaseDate).getTime();
-  return Math.max(0, Math.min(100, ((total - elapsed) / total) * 100));
+
+  const elapsed =
+    Date.now() - new Date(purchaseDate).getTime();
+
+  return Math.max(
+    0,
+    Math.min(100, ((total - elapsed) / total) * 100),
+  );
 }
 
-function getPhoneVariants(p: string): string[] {
-  const d = String(p || '').replace(/\D/g, '');
-  const c = d.startsWith('256') ? d.slice(3) : d.startsWith('0') ? d.slice(1) : d;
-  return c ? Array.from(new Set([p, c, `0${c}`, `256${c}`, `+256${c}`])) : [p].filter(Boolean);
+function getPhoneVariants(phone: string): string[] {
+  const digits = String(phone || '').replace(/\D/g, '');
+  const national = digits.startsWith('256')
+    ? digits.slice(3)
+    : digits.startsWith('0')
+      ? digits.slice(1)
+      : digits;
+
+  return national
+    ? Array.from(
+        new Set([
+          phone,
+          national,
+          `0${national}`,
+          `256${national}`,
+          `+256${national}`,
+        ]),
+      )
+    : [phone].filter(Boolean);
 }
 
-async function creditReferralCommissions(buyerId: string, buyerPhone: string, productPrice: number) {
+async function creditReferralCommissions(
+  buyerId: string,
+  buyerPhone: string,
+  productPrice: number,
+) {
   try {
-    const RATES: Record<number, number> = { 1: 0.27, 2: 0.02, 3: 0.01 };
-    const variants = getPhoneVariants(buyerPhone);
+    const rates: Record<number, number> = {
+      1: 0.27,
+      2: 0.02,
+      3: 0.01,
+    };
 
+    const variants = getPhoneVariants(buyerPhone);
     let buyerRow: any = null;
+
     if (buyerId) {
-      const { data } = await supabase.from('platform_users').select('*').eq('id', buyerId).maybeSingle();
+      const { data } = await supabase
+        .from('platform_users')
+        .select('*')
+        .eq('id', buyerId)
+        .maybeSingle();
+
       buyerRow = data;
     }
+
     if (!buyerRow && variants.length > 0) {
       const { data } = await supabase
         .from('platform_users')
@@ -55,8 +103,10 @@ async function creditReferralCommissions(buyerId: string, buyerPhone: string, pr
         .in('phone', variants)
         .limit(1)
         .maybeSingle();
+
       buyerRow = data;
     }
+
     if (!buyerRow) return;
 
     let currentRefCode =
@@ -66,58 +116,85 @@ async function creditReferralCommissions(buyerId: string, buyerPhone: string, pr
       buyerRow.invited_by ||
       buyerRow.parent_code ||
       '';
-    let currentRefId = buyerRow.referrer_id || buyerRow.parent_id || '';
+
+    let currentRefId =
+      buyerRow.referrer_id || buyerRow.parent_id || '';
 
     for (let level = 1; level <= 3; level++) {
       if (!currentRefCode && !currentRefId) break;
 
       let upline: any = null;
+
       if (currentRefId) {
         const { data } = await supabase
           .from('platform_users')
           .select('*')
           .eq('id', currentRefId)
           .maybeSingle();
+
         upline = data;
       }
+
       if (!upline && currentRefCode) {
-        const refStr = String(currentRefCode).trim();
+        const refString = String(currentRefCode).trim();
+
         const { data: byCode } = await supabase
           .from('platform_users')
           .select('*')
-          .eq('referral_code', refStr)
+          .eq('referral_code', refString)
           .maybeSingle();
+
         upline = byCode;
 
         if (!upline) {
           const { data: byPhone } = await supabase
             .from('platform_users')
             .select('*')
-            .in('phone', getPhoneVariants(refStr))
+            .in('phone', getPhoneVariants(refString))
             .limit(1)
             .maybeSingle();
+
           upline = byPhone;
         }
       }
 
-      if (!upline || String(upline.id) === String(buyerRow.id)) break;
+      if (
+        !upline ||
+        String(upline.id) === String(buyerRow.id)
+      ) {
+        break;
+      }
 
-      const commAmount = Math.floor(productPrice * (RATES[level] || 0));
-      if (commAmount > 0) {
-        const thirtySecsAgo = new Date(Date.now() - 30_000).toISOString();
-        const { data: recentTx } = await supabase
+      const commissionAmount = Math.floor(
+        productPrice * (rates[level] || 0),
+      );
+
+      if (commissionAmount > 0) {
+        const thirtySecondsAgo = new Date(
+          Date.now() - 30_000,
+        ).toISOString();
+
+        const { data: recentTransactions } = await supabase
           .from('transactions')
           .select('id')
           .eq('user_id', upline.id)
           .in('type', ['referral', 'commission'])
-          .eq('amount', commAmount)
-          .gte('created_at', thirtySecsAgo)
+          .eq('amount', commissionAmount)
+          .gte('created_at', thirtySecondsAgo)
           .limit(1);
 
-        if (!recentTx || recentTx.length === 0) {
-          const newBalance = Number(upline.balance || 0) + commAmount;
-          const newCumulative = Number(upline.cumulative_income || 0) + commAmount;
-          const newTotalComm = Number(upline.total_commission || 0) + commAmount;
+        if (
+          !recentTransactions ||
+          recentTransactions.length === 0
+        ) {
+          const newBalance =
+            Number(upline.balance || 0) + commissionAmount;
+          const newCumulative =
+            Number(upline.cumulative_income || 0) +
+            commissionAmount;
+          const newTotalCommission =
+            Number(upline.total_commission || 0) +
+            commissionAmount;
 
           await supabase
             .from('platform_users')
@@ -125,33 +202,40 @@ async function creditReferralCommissions(buyerId: string, buyerPhone: string, pr
               balance: newBalance,
               wallet_balance: newBalance,
               cumulative_income: newCumulative,
-              total_commission: newTotalComm,
+              total_commission: newTotalCommission,
             })
             .eq('id', upline.id);
 
           if (upline.phone) {
-            const { data: uRow } = await supabase
+            const { data: userRow } = await supabase
               .from('users')
               .select('id,balance,cumulative_income')
               .in('phone', getPhoneVariants(upline.phone))
               .limit(1)
               .maybeSingle();
-            if (uRow) {
+
+            if (userRow) {
               await supabase
                 .from('users')
                 .update({
-                  balance: Number(uRow.balance || 0) + commAmount,
-                  cumulative_income: Number(uRow.cumulative_income || 0) + commAmount,
+                  balance:
+                    Number(userRow.balance || 0) +
+                    commissionAmount,
+                  cumulative_income:
+                    Number(userRow.cumulative_income || 0) +
+                    commissionAmount,
                 })
-                .eq('id', uRow.id);
+                .eq('id', userRow.id);
             }
           }
 
           await supabase.from('transactions').insert({
             user_id: upline.id,
             type: 'referral',
-            amount: commAmount,
-            description: `Level ${level} referral commission from ${buyerRow.phone || buyerPhone}`,
+            amount: commissionAmount,
+            description: `Level ${level} referral commission from ${
+              buyerRow.phone || buyerPhone
+            }`,
             status: 'completed',
           });
 
@@ -160,9 +244,11 @@ async function creditReferralCommissions(buyerId: string, buyerPhone: string, pr
               user_id: upline.id,
               from_user_id: buyerRow.id,
               level,
-              amount: commAmount,
+              amount: commissionAmount,
             });
-          } catch {}
+          } catch {
+            // Ignore optional commission-table errors.
+          }
         }
       }
 
@@ -173,10 +259,15 @@ async function creditReferralCommissions(buyerId: string, buyerPhone: string, pr
         upline.invited_by ||
         upline.parent_code ||
         '';
-      currentRefId = upline.referrer_id || upline.parent_id || '';
+
+      currentRefId =
+        upline.referrer_id || upline.parent_id || '';
     }
-  } catch (err) {
-    console.error('Referral commission credit error:', err);
+  } catch (error) {
+    console.error(
+      'Referral commission credit error:',
+      error,
+    );
   }
 }
 
@@ -188,49 +279,66 @@ function ActiveProductCard({
   productDef: (typeof PRODUCTS)[number];
 }) {
   const [remainingMs, setRemainingMs] = useState(() =>
-    getRemainingMs(userProduct.endDate)
+    getRemainingMs(userProduct.endDate),
   );
   const [expired, setExpired] = useState(remainingMs <= 0);
 
   useEffect(() => {
     if (expired) return;
+
     const interval = window.setInterval(() => {
-      const ms = getRemainingMs(userProduct.endDate);
-      setRemainingMs(ms);
-      if (ms <= 0) {
+      const milliseconds = getRemainingMs(userProduct.endDate);
+      setRemainingMs(milliseconds);
+
+      if (milliseconds <= 0) {
         setExpired(true);
         window.clearInterval(interval);
       }
     }, 1000);
+
     return () => window.clearInterval(interval);
   }, [userProduct.endDate, expired]);
 
-  const percent = getRemainingPercent(userProduct.purchaseDate, userProduct.endDate);
-  const totalSec = Math.floor(remainingMs / 1000);
-  const days = Math.floor(totalSec / 86400);
-  const hours = Math.floor((totalSec % 86400) / 3600);
-  const mins = Math.floor((totalSec % 3600) / 60);
-  const secs = totalSec % 60;
+  const percent = getRemainingPercent(
+    userProduct.purchaseDate,
+    userProduct.endDate,
+  );
+  const totalSeconds = Math.floor(remainingMs / 1000);
+  const days = Math.floor(totalSeconds / 86400);
+  const hours = Math.floor((totalSeconds % 86400) / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
 
   return (
     <div
       className="rounded-2xl overflow-hidden mb-3"
       style={{
-        background: expired ? '#151515' : 'linear-gradient(135deg, #1a1100, #201800)',
-        border: expired ? '1px solid #333' : '1px solid rgba(201,168,76,0.4)',
+        background: expired
+          ? '#151515'
+          : 'linear-gradient(135deg, #1a1100, #201800)',
+        border: expired
+          ? '1px solid #333'
+          : '1px solid rgba(201,168,76,0.4)',
       }}
     >
       <div className="flex gap-3 p-4">
         <div className="relative flex-shrink-0">
           <img
-            src={BMW_IMAGES[productDef.vip % BMW_IMAGES.length]}
+            src={
+              BMW_IMAGES[
+                productDef.vip % BMW_IMAGES.length
+              ]
+            }
             alt={productDef.name}
             className="w-20 h-20 rounded-xl object-cover"
             style={{
               border: '1px solid #2a2a2a',
-              filter: expired ? 'grayscale(1) opacity(0.5)' : 'none',
+              filter: expired
+                ? 'grayscale(1) opacity(0.5)'
+                : 'none',
             }}
           />
+
           <div className="absolute top-1 left-1 text-[9px] font-black text-black px-1.5 py-0.5 rounded-full gold-gradient">
             VIP{productDef.vip}
           </div>
@@ -238,13 +346,26 @@ function ActiveProductCard({
 
         <div className="flex-1 min-w-0">
           <div className="flex items-center justify-between mb-1">
-            <h3 className="text-white font-bold text-sm">{productDef.name}</h3>
+            <h3 className="text-white font-bold text-sm">
+              {productDef.name}
+            </h3>
+
             {expired ? (
-              <span className="flex items-center gap-1 text-[10px] font-semibold text-red-400 px-2 py-0.5 rounded-full" style={{ background: 'rgba(239,68,68,0.1)' }}>
+              <span
+                className="flex items-center gap-1 text-[10px] font-semibold text-red-400 px-2 py-0.5 rounded-full"
+                style={{
+                  background: 'rgba(239,68,68,0.1)',
+                }}
+              >
                 <XCircle size={10} /> Expired
               </span>
             ) : (
-              <span className="flex items-center gap-1 text-[10px] font-semibold text-green-400 px-2 py-0.5 rounded-full" style={{ background: 'rgba(34,197,94,0.1)' }}>
+              <span
+                className="flex items-center gap-1 text-[10px] font-semibold text-green-400 px-2 py-0.5 rounded-full"
+                style={{
+                  background: 'rgba(34,197,94,0.1)',
+                }}
+              >
                 <CheckCircle size={10} /> Active
               </span>
             )}
@@ -252,121 +373,259 @@ function ActiveProductCard({
 
           <div className="space-y-0.5 mb-2">
             <div className="flex justify-between text-xs">
-              <span className="text-gray-500">Daily income:</span>
-              <span className="text-[#c9a84c] font-semibold">{formatUGX(productDef.dailyIncome)}</span>
+              <span className="text-gray-500">
+                Daily income:
+              </span>
+              <span className="text-[#c9a84c] font-semibold">
+                {formatUGX(productDef.dailyIncome)}
+              </span>
             </div>
+
             <div className="flex justify-between text-xs">
               <span className="text-gray-500">Purchase:</span>
-              <span className="text-gray-400">{new Date(userProduct.purchaseDate).toLocaleDateString()}</span>
+              <span className="text-gray-400">
+                {new Date(
+                  userProduct.purchaseDate,
+                ).toLocaleDateString()}
+              </span>
             </div>
+
             <div className="flex justify-between text-xs">
               <span className="text-gray-500">Expires:</span>
-              <span className="text-gray-400">{new Date(userProduct.endDate).toLocaleDateString()}</span>
+              <span className="text-gray-400">
+                {new Date(
+                  userProduct.endDate,
+                ).toLocaleDateString()}
+              </span>
             </div>
           </div>
 
           {!expired ? (
-            <div className="rounded-xl p-2" style={{ background: 'rgba(0,0,0,0.4)' }}>
+            <div
+              className="rounded-xl p-2"
+              style={{
+                background: 'rgba(0,0,0,0.4)',
+              }}
+            >
               <div className="flex items-center gap-1 mb-1">
-                <Timer size={10} className="text-[#c9a84c]" />
-                <p className="text-[10px] text-gray-500">Time remaining</p>
-             </div>
-            );
-          }
+                <Timer
+                  size={10}
+                  className="text-[#c9a84c]"
+                />
+                <p className="text-[10px] text-gray-500">
+                  Time remaining
+                </p>
+              </div>
+
+              <div className="h-1.5 rounded-full bg-gray-800 overflow-hidden">
+                <div
+                  className="h-full rounded-full gold-gradient"
+                  style={{ width: `${percent}%` }}
+                />
+              </div>
+
+              <p className="mt-1 text-xs font-semibold text-white">
+                {days}d {hours}h {minutes}m {seconds}s
+              </p>
+            </div>
+          ) : (
+            <p className="text-xs text-gray-500">
+              This product term has ended.
+            </p>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
 
 export default function ProductPage() {
-
   const navigate = useNavigate();
-  const [currentUser, setCurrentUser] = useState(getCurrentUser());
-  const [userProducts, setUserProducts] = useState<UserProduct[]>([]);
-  const [buying, setBuying] = useState<number | null>(null);
-  const [showMyProducts, setShowMyProducts] = useState(false);
+  const [currentUser, setCurrentUser] =
+    useState(getCurrentUser());
+  const [userProducts, setUserProducts] =
+    useState<UserProduct[]>([]);
+  const [buying, setBuying] =
+    useState<number | null>(null);
+  const [showMyProducts, setShowMyProducts] =
+    useState(false);
 
   useEffect(() => {
     let cancelled = false;
+
     const load = async () => {
       try {
         let user = getCurrentUser();
+
         if (!user) {
           navigate('/login');
           return;
         }
-        const freshBalance = await getFreshBalanceFromSupabase(user.id, user.phone);
+
+        const freshBalance =
+          await getFreshBalanceFromSupabase(
+            user.id,
+            user.phone,
+          );
+
         if (cancelled) return;
-        if (freshBalance !== null && freshBalance !== Number(user.balance || 0)) {
-          user = { ...user, balance: freshBalance };
-          localStorage.setItem('legend_user', JSON.stringify(user));
+
+        if (
+          freshBalance !== null &&
+          freshBalance !== Number(user.balance || 0)
+        ) {
+          user = {
+            ...user,
+            balance: freshBalance,
+          };
+
+          localStorage.setItem(
+            'legend_user',
+            JSON.stringify(user),
+          );
         }
-        const products = await getUserProductsAsync(user.id, user.phone);
+
+        const products = await getUserProductsAsync(
+          user.id,
+          user.phone,
+        );
+
         if (cancelled) return;
+
         setCurrentUser(user);
         setUserProducts(products);
-        if (products.length > 0) setShowMyProducts(true);
+
+        if (products.length > 0) {
+          setShowMyProducts(true);
+        }
       } catch (error) {
-        console.error('Failed to load product page:', error);
+        console.error(
+          'Failed to load product page:',
+          error,
+        );
+
         if (!cancelled) {
-          toast.error('Could not load your account or products');
+          toast.error(
+            'Could not load your account or products',
+          );
         }
       }
     };
+
     void load();
+
     return () => {
       cancelled = true;
     };
   }, [navigate]);
 
-  const normalizedProducts = userProducts.map((product) => ({
-    ...product,
-    endDate: product.endDate || new Date(new Date(product.purchaseDate).getTime() + 30 * 24 * 60 * 60 * 1000).toISOString(),
-    status: product.endDate && getRemainingMs(product.endDate) <= 0 ? ('expired' as const) : product.status,
-  }));
+  const normalizedProducts = userProducts.map((product) => {
+    const endDate =
+      product.endDate ||
+      new Date(
+        new Date(product.purchaseDate).getTime() +
+          30 * 24 * 60 * 60 * 1000,
+      ).toISOString();
 
-  const activeProducts = normalizedProducts.filter((product) => product.status === 'active');
-  const expiredProducts = normalizedProducts.filter((product) => product.status === 'expired');
+    return {
+      ...product,
+      endDate,
+      status:
+        getRemainingMs(endDate) <= 0
+          ? ('expired' as const)
+          : product.status,
+    };
+  });
+
+  const activeProducts = normalizedProducts.filter(
+    (product) => product.status === 'active',
+  );
+
+  const expiredProducts = normalizedProducts.filter(
+    (product) => product.status === 'expired',
+  );
 
   const handleBuy = async (
     productId: number,
     price: number,
     dailyIncome: number,
     term: number,
-    vip: number
+    vip: number,
   ) => {
     if (!currentUser || buying !== null) return;
-    if (!confirm(`Buy VIP${vip} for ${formatUGX(price)}?`)) return;
+
+    if (!confirm(`Buy VIP${vip} for ${formatUGX(price)}?`)) {
+      return;
+    }
+
     setBuying(productId);
+
     try {
-      const phone = currentUser.phone || currentUser.phone_number || '';
+      const phone =
+        currentUser.phone ||
+        currentUser.phone_number ||
+        '';
       const variants = getPhoneVariants(phone);
 
       let purchaseUserId = String(currentUser.id || '');
       let platformUserId = String(currentUser.id || '');
 
       if (variants.length > 0) {
-        const [{ data: uRow }, { data: puRow }] = await Promise.all([
-          supabase.from('users').select('id, phone, balance').in('phone', variants).limit(1).maybeSingle(),
-          supabase.from('platform_users').select('id, phone, balance').in('phone', variants).limit(1).maybeSingle(),
-        ]);
+        const [{ data: userRow }, { data: platformUserRow }] =
+          await Promise.all([
+            supabase
+              .from('users')
+              .select('id, phone, balance')
+              .in('phone', variants)
+              .limit(1)
+              .maybeSingle(),
+            supabase
+              .from('platform_users')
+              .select('id, phone, balance')
+              .in('phone', variants)
+              .limit(1)
+              .maybeSingle(),
+          ]);
 
-        if (puRow?.id) platformUserId = String(puRow.id);
+        if (platformUserRow?.id) {
+          platformUserId = String(platformUserRow.id);
+        }
 
-        if (uRow?.id) {
-          purchaseUserId = String(uRow.id);
-        } else if (puRow) {
-          const fallbackId = `user_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+        if (userRow?.id) {
+          purchaseUserId = String(userRow.id);
+        } else if (platformUserRow) {
+          const fallbackId =
+            `user_${Date.now()}_${Math.random()
+              .toString(36)
+              .slice(2, 8)}`;
+
           const { data: created } = await supabase
             .from('users')
             .insert({
               id: fallbackId,
-              phone: puRow.phone || phone,
-              balance: Number(puRow.balance || currentUser.balance || 0),
+              phone: platformUserRow.phone || phone,
+              balance: Number(
+                platformUserRow.balance ||
+                  currentUser.balance ||
+                  0,
+              ),
             })
             .select('id')
             .maybeSingle();
-          if (created?.id) purchaseUserId = String(created.id);
+
+          if (created?.id) {
+            purchaseUserId = String(created.id);
+          }
         }
       }
 
-      let result = await purchaseProduct(purchaseUserId, productId, price, dailyIncome, term);
+      let result = await purchaseProduct(
+        purchaseUserId,
+        productId,
+        price,
+        dailyIncome,
+        term,
+      );
 
       if (
         !result.success &&
@@ -374,7 +633,13 @@ export default function ProductPage() {
         platformUserId &&
         platformUserId !== purchaseUserId
       ) {
-        result = await purchaseProduct(platformUserId, productId, price, dailyIncome, term);
+        result = await purchaseProduct(
+          platformUserId,
+          productId,
+          price,
+          dailyIncome,
+          term,
+        );
       }
 
       if (!result.success) {
@@ -383,18 +648,24 @@ export default function ProductPage() {
       }
 
       const updatedUser = getCurrentUser();
-      if (updatedUser) setCurrentUser(updatedUser);
+
+      if (updatedUser) {
+        setCurrentUser(updatedUser);
+      }
 
       await creditReferralCommissions(
-        platformUserId || updatedUser?.id || currentUser.id,
+        platformUserId ||
+          updatedUser?.id ||
+          currentUser.id,
         updatedUser?.phone || phone,
-        price
+        price,
       );
 
       const nextProducts = await getUserProductsAsync(
         updatedUser?.id || currentUser.id,
-        updatedUser?.phone || phone
+        updatedUser?.phone || phone,
       );
+
       setUserProducts(nextProducts);
       setShowMyProducts(true);
       toast.success(result.message, { duration: 6000 });
@@ -417,85 +688,195 @@ export default function ProductPage() {
         </h1>
       </div>
 
-      <div className="mx-4 mb-3 rounded-2xl p-4 grid grid-cols-2 gap-3" style={{ background: '#151515', border: '1px solid rgba(201,168,76,0.2)' }}>
+      <div
+        className="mx-4 mb-3 rounded-2xl p-4 grid grid-cols-2 gap-3"
+        style={{
+          background: '#151515',
+          border: '1px solid rgba(201,168,76,0.2)',
+        }}
+      >
         <div>
-          <p className="text-3xl font-black text-[#c9a84c]">{activeProducts.length}</p>
-          <button onClick={() => setShowMyProducts(!showMyProducts)} className="text-gray-500 text-xs flex items-center gap-1">
+          <p className="text-3xl font-black text-[#c9a84c]">
+            {activeProducts.length}
+          </p>
+          <button
+            type="button"
+            onClick={() =>
+              setShowMyProducts(!showMyProducts)
+            }
+            className="text-gray-500 text-xs flex items-center gap-1"
+          >
             My products {showMyProducts ? '▲' : '▼'}
           </button>
         </div>
+
         <div className="text-right">
-          <p className="text-xl font-black text-[#c9a84c]">{formatUGX(currentUser.balance)}</p>
-          <p className="text-gray-500 text-xs">My income {'>'}</p>
+          <p className="text-xl font-black text-[#c9a84c]">
+            {formatUGX(currentUser.balance)}
+          </p>
+          <p className="text-gray-500 text-xs">
+            My income {'>'}
+          </p>
         </div>
       </div>
 
-      {showMyProducts && normalizedProducts.length > 0 && (
-        <div className="px-4 mb-4">
-          <div className="flex items-center gap-2 mb-3">
-            <Clock size={14} className="text-[#c9a84c]" />
-            <h3 className="text-white font-bold text-sm">My Products</h3>
-            {expiredProducts.length > 0 && (
-              <span className="text-[10px] text-red-400 px-2 py-0.5 rounded-full" style={{ background: 'rgba(239,68,68,0.1)' }}>
-                {expiredProducts.length} expired
-              </span>
-            )}
-          </div>
-          {normalizedProducts.map((userProduct) => {
-            const productDef = PRODUCTS.find((product) => product.id === userProduct.productId);
-            if (!productDef) return null;
-            return <ActiveProductCard key={userProduct.id} userProduct={userProduct} productDef={productDef} />;
-          })}
-        </div>
-      )}
+      {showMyProducts &&
+        normalizedProducts.length > 0 && (
+          <div className="px-4 mb-4">
+            <div className="flex items-center gap-2 mb-3">
+              <Clock
+                size={14}
+                className="text-[#c9a84c]"
+              />
+              <h3 className="text-white font-bold text-sm">
+                My Products
+              </h3>
 
-      {showMyProducts && normalizedProducts.length === 0 && (
-        <div className="px-4 mb-4 rounded-2xl p-4 text-center" style={{ background: '#151515', border: '1px dashed #333' }}>
-          <p className="text-gray-500 text-sm">No products yet - buy one below</p>
-        </div>
-      )}
+              {expiredProducts.length > 0 && (
+                <span
+                  className="text-[10px] text-red-400 px-2 py-0.5 rounded-full"
+                  style={{
+                    background: 'rgba(239,68,68,0.1)',
+                  }}
+                >
+                  {expiredProducts.length} expired
+                </span>
+              )}
+            </div>
+
+            {normalizedProducts.map((userProduct) => {
+              const productDef = PRODUCTS.find(
+                (product) =>
+                  product.id === userProduct.productId,
+              );
+
+              if (!productDef) return null;
+
+              return (
+                <ActiveProductCard
+                  key={userProduct.id}
+                  userProduct={userProduct}
+                  productDef={productDef}
+                />
+              );
+            })}
+          </div>
+        )}
+
+      {showMyProducts &&
+        normalizedProducts.length === 0 && (
+          <div
+            className="px-4 mb-4 rounded-2xl p-4 text-center"
+            style={{
+              background: '#151515',
+              border: '1px dashed #333',
+            }}
+          >
+            <p className="text-gray-500 text-sm">
+              No products yet - buy one below
+            </p>
+          </div>
+        )}
 
       <div className="px-4">
         <div className="flex items-center gap-2 mb-3">
-          <ShoppingBag size={14} className="text-[#c9a84c]" />
-          <h3 className="text-white font-bold text-sm">Available Products</h3>
+          <ShoppingBag
+            size={14}
+            className="text-[#c9a84c]"
+          />
+          <h3 className="text-white font-bold text-sm">
+            Available Products
+          </h3>
         </div>
       </div>
 
       <div className="px-4 space-y-3 pb-4">
-        {PRODUCTS.map((product, i) => (
-          <div key={product.id} className="rounded-2xl overflow-hidden" style={{ background: '#151515', border: '1px solid #2a2a2a' }}>
+        {PRODUCTS.map((product, index) => (
+          <div
+            key={product.id}
+            className="rounded-2xl overflow-hidden"
+            style={{
+              background: '#151515',
+              border: '1px solid #2a2a2a',
+            }}
+          >
             <div className="flex gap-3 p-4">
               <div className="relative flex-shrink-0">
-                <img src={BMW_IMAGES[i % BMW_IMAGES.length]} alt={product.name} className="w-24 h-24 rounded-xl object-cover" style={{ border: '1px solid #2a2a2a' }} />
-                <div className="absolute top-1 left-1 text-[9px] font-black text-black px-1.5 py-0.5 rounded-full gold-gradient">VIP{product.vip}</div>
+                <img
+                  src={
+                    BMW_IMAGES[
+                      index % BMW_IMAGES.length
+                    ]
+                  }
+                  alt={product.name}
+                  className="w-24 h-24 rounded-xl object-cover"
+                  style={{
+                    border: '1px solid #2a2a2a',
+                  }}
+                />
+                <div className="absolute top-1 left-1 text-[9px] font-black text-black px-1.5 py-0.5 rounded-full gold-gradient">
+                  VIP{product.vip}
+                </div>
               </div>
+
               <div className="flex-1 min-w-0">
-                <h3 className="text-white font-bold text-sm mb-2">{product.name}</h3>
-                <p className="text-[#c9a84c] font-black text-lg">{formatUGX(product.price)}</p>
+                <h3 className="text-white font-bold text-sm mb-2">
+                  {product.name}
+                </h3>
+
+                <p className="text-[#c9a84c] font-black text-lg">
+                  {formatUGX(product.price)}
+                </p>
+
                 <div className="mt-1 space-y-0.5">
                   <div className="flex justify-between text-xs">
-                    <span className="text-gray-500">Term:</span>
-                    <span className="text-white font-medium">{product.term}-day</span>
+                    <span className="text-gray-500">
+                      Term:
+                    </span>
+                    <span className="text-white font-medium">
+                      {product.term}-day
+                    </span>
                   </div>
+
                   <div className="flex justify-between text-xs">
-                    <span className="text-gray-500">Daily income:</span>
-                    <span className="text-[#c9a84c] font-semibold">{formatUGX(product.dailyIncome)}</span>
+                    <span className="text-gray-500">
+                      Daily income:
+                    </span>
+                    <span className="text-[#c9a84c] font-semibold">
+                      {formatUGX(product.dailyIncome)}
+                    </span>
                   </div>
+
                   <div className="flex justify-between text-xs">
-                    <span className="text-gray-500">Total income:</span>
-                    <span className="text-white font-medium">{formatUGX(product.totalIncome)}</span>
+                    <span className="text-gray-500">
+                      Total income:
+                    </span>
+                    <span className="text-white font-medium">
+                      {formatUGX(product.totalIncome)}
+                    </span>
                   </div>
                 </div>
               </div>
             </div>
+
             <button
-              onClick={() => handleBuy(product.id, product.price, product.dailyIncome, product.term, product.vip)}
+              type="button"
+              onClick={() =>
+                handleBuy(
+                  product.id,
+                  product.price,
+                  product.dailyIncome,
+                  product.term,
+                  product.vip,
+                )
+              }
               disabled={buying !== null}
               className="w-full py-3.5 font-bold text-black text-sm gold-gradient disabled:opacity-60 flex items-center justify-center gap-2"
             >
               <ShoppingBag size={16} />
-              {buying === product.id ? 'Processing...' : 'BUY NOW'}
+              {buying === product.id
+                ? 'Processing...'
+                : 'BUY NOW'}
             </button>
           </div>
         ))}
