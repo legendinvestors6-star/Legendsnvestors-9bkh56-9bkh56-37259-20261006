@@ -270,9 +270,9 @@ function ActiveProductCard({
               <div className="flex items-center gap-1 mb-1">
                 <Timer size={10} className="text-[#c9a84c]" />
                 <p className="text-[10px] text-gray-500">Time remaining</p>
-                  </div>
-  );
-}
+             </div>
+            );
+          }
 
 export default function ProductPage() {
 
