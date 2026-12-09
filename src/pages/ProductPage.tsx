@@ -32,28 +32,27 @@ function getRemainingPercent(purchaseDate: string, endDate: string): number {
   return Math.max(0, Math.min(100, ((total - elapsed) / total) * 100));
 }
 
+function getPhoneVariants(p: string): string[] {
+  const d = String(p || '').replace(/\D/g, '');
+  const c = d.startsWith('256') ? d.slice(3) : d.startsWith('0') ? d.slice(1) : d;
+  return c ? Array.from(new Set([p, c, `0${c}`, `256${c}`, `+256${c}`])) : [p].filter(Boolean);
+}
+
 async function creditReferralCommissions(buyerId: string, buyerPhone: string, productPrice: number) {
   try {
     const RATES: Record<number, number> = { 1: 0.27, 2: 0.02, 3: 0.01 };
-    const cleanDigits = (p: string) => {
-      const d = String(p || '').replace(/\D/g, '');
-      return d.startsWith('256') ? d.slice(3) : d.startsWith('0') ? d.slice(1) : d;
-    };
-    const phoneVariants = (p: string) => {
-      const c = cleanDigits(p);
-      return c ? Array.from(new Set([p, c, `0${c}`, `256${c}`, `+256${c}`])) : [p].filter(Boolean);
-    };
+    const variants = getPhoneVariants(buyerPhone);
 
     let buyerRow: any = null;
     if (buyerId) {
       const { data } = await supabase.from('platform_users').select('*').eq('id', buyerId).maybeSingle();
       buyerRow = data;
     }
-    if (!buyerRow && buyerPhone) {
+    if (!buyerRow && variants.length > 0) {
       const { data } = await supabase
         .from('platform_users')
         .select('*')
-        .in('phone', phoneVariants(buyerPhone))
+        .in('phone', variants)
         .limit(1)
         .maybeSingle();
       buyerRow = data;
@@ -94,7 +93,7 @@ async function creditReferralCommissions(buyerId: string, buyerPhone: string, pr
           const { data: byPhone } = await supabase
             .from('platform_users')
             .select('*')
-            .in('phone', phoneVariants(refStr))
+            .in('phone', getPhoneVariants(refStr))
             .limit(1)
             .maybeSingle();
           upline = byPhone;
@@ -124,6 +123,7 @@ async function creditReferralCommissions(buyerId: string, buyerPhone: string, pr
             .from('platform_users')
             .update({
               balance: newBalance,
+              wallet_balance: newBalance,
               cumulative_income: newCumulative,
               total_commission: newTotalComm,
             })
@@ -133,7 +133,7 @@ async function creditReferralCommissions(buyerId: string, buyerPhone: string, pr
             const { data: uRow } = await supabase
               .from('users')
               .select('id,balance,cumulative_income')
-              .in('phone', phoneVariants(upline.phone))
+              .in('phone', getPhoneVariants(upline.phone))
               .limit(1)
               .maybeSingle();
             if (uRow) {
@@ -271,51 +271,8 @@ function ActiveProductCard({
                 <Timer size={10} className="text-[#c9a84c]" />
                 <p className="text-[10px] text-gray-500">Time remaining</p>
               </div>
-              <div className="flex gap-1">
-                {[
-                  { val: days, unit: 'd' },
-                  { val: hours, unit: 'h' },
-                  { val: mins, unit: 'm' },
-                  { val: secs, unit: 's' },
-                ].map((item, i) => (
-                  <div key={i} className="flex items-end gap-0.5">
-                    <div
-                      className="w-7 h-7 rounded-lg flex items-center justify-center font-black text-sm tabular-nums"
-                      style={{ background: 'rgba(201,168,76,0.15)', color: '#c9a84c', border: '1px solid rgba(201,168,76,0.3)' }}
-                    >
-                      {String(item.val).padStart(2, '0')}
-                    </div>
-                    <span className="text-gray-600 text-[9px] mb-0.5">{item.unit}</span>
-                    {i < 3 && <span className="text-[#c9a84c] font-bold text-xs mb-0.5 mx-0.5">:</span>}
-                  </div>
-                ))}
-              </div>
-            </div>
-          ) : (
-            <div className="rounded-xl p-2 text-center" style={{ background: 'rgba(239,68,68,0.06)' }}>
-              <p className="text-red-400 text-xs font-semibold">Term ended</p>
-            </div>
-          )}
-        </div>
-      </div>
-
-      {!expired && (
-        <div className="px-4 pb-3">
-          <div className="flex justify-between text-[10px] text-gray-600 mb-1">
-            <span>Progress</span>
-            <span>{(100 - percent).toFixed(1)}% elapsed</span>
-          </div>
-          <div className="h-1.5 rounded-full overflow-hidden" style={{ background: '#1e1e1e' }}>
-            <div className="h-full rounded-full gold-gradient" style={{ width: `${100 - percent}%` }} />
-          </div>
-        </div>
-      )}
-    </div>
-  );
-}
-
 export default function ProductPage() {
-const navigate = useNavigate();
+  const navigate = useNavigate();
   const [currentUser, setCurrentUser] = useState(getCurrentUser());
   const [userProducts, setUserProducts] = useState<UserProduct[]>([]);
   const [buying, setBuying] = useState<number | null>(null);
@@ -374,22 +331,66 @@ const navigate = useNavigate();
     if (!confirm(`Buy VIP${vip} for ${formatUGX(price)}?`)) return;
     setBuying(productId);
     try {
-      const result = await purchaseProduct(currentUser.id, productId, price, dailyIncome, term);
+      const phone = currentUser.phone || currentUser.phone_number || '';
+      const variants = getPhoneVariants(phone);
+
+      let purchaseUserId = String(currentUser.id || '');
+      let platformUserId = String(currentUser.id || '');
+
+      if (variants.length > 0) {
+        const [{ data: uRow }, { data: puRow }] = await Promise.all([
+          supabase.from('users').select('id, phone, balance').in('phone', variants).limit(1).maybeSingle(),
+          supabase.from('platform_users').select('id, phone, balance').in('phone', variants).limit(1).maybeSingle(),
+        ]);
+
+        if (puRow?.id) platformUserId = String(puRow.id);
+
+        if (uRow?.id) {
+          purchaseUserId = String(uRow.id);
+        } else if (puRow) {
+          const fallbackId = `user_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+          const { data: created } = await supabase
+            .from('users')
+            .insert({
+              id: fallbackId,
+              phone: puRow.phone || phone,
+              balance: Number(puRow.balance || currentUser.balance || 0),
+            })
+            .select('id')
+            .maybeSingle();
+          if (created?.id) purchaseUserId = String(created.id);
+        }
+      }
+
+      let result = await purchaseProduct(purchaseUserId, productId, price, dailyIncome, term);
+
+      if (
+        !result.success &&
+        /user not found/i.test(result.message || '') &&
+        platformUserId &&
+        platformUserId !== purchaseUserId
+      ) {
+        result = await purchaseProduct(platformUserId, productId, price, dailyIncome, term);
+      }
+
       if (!result.success) {
         toast.error(result.message);
         return;
       }
+
       const updatedUser = getCurrentUser();
       if (updatedUser) setCurrentUser(updatedUser);
 
-      // Automatically credit L1 (27%), L2 (2%), L3 (1%) referral commissions to upline balance & cumulative_income
       await creditReferralCommissions(
-        updatedUser?.id || currentUser.id,
-        updatedUser?.phone || currentUser.phone,
+        platformUserId || updatedUser?.id || currentUser.id,
+        updatedUser?.phone || phone,
         price
       );
 
-      const nextProducts = await getUserProductsAsync(updatedUser?.id || currentUser.id, updatedUser?.phone || currentUser.phone);
+      const nextProducts = await getUserProductsAsync(
+        updatedUser?.id || currentUser.id,
+        updatedUser?.phone || phone
+      );
       setUserProducts(nextProducts);
       setShowMyProducts(true);
       toast.success(result.message, { duration: 6000 });
@@ -497,4 +498,4 @@ const navigate = useNavigate();
       </div>
     </AppLayout>
   );
-      }
+              }
