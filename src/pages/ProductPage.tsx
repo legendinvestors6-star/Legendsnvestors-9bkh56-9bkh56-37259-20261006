@@ -675,22 +675,7 @@ export default function ProductPage() {
 
     let activeUserId = primaryId;
 
-    let { error: prodErr } = await supabase
-  .from('user_products')
-  .insert({
-    user_id: primaryId,
-    product_id: String(productId), // FIX 1: 1 -> "1", uuid column rejects numbers
-    price,
-    daily_income: dailyIncome,
-    term: term, // FIX 2: you had term in handleBuy() but never inserted it
-    purchase_date: now.toISOString(),
-    end_date: endDate.toISOString(),
-    status: 'active',
-  });
-
-let activeUserId = primaryId;
-
-if (prodErr && secondaryId !== primaryId) {
+ if (prodErr && secondaryId !== primaryId) {
   const retry = await supabase
     .from('user_products')
     .insert({
