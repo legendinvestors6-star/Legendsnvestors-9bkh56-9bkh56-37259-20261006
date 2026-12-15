@@ -565,82 +565,14 @@ export default function ProductPage() {
         currentUser.phone ||
         currentUser.phone_number ||
         '';
-      const variants = getPhoneVariants(phone);
-
-      let purchaseUserId = String(currentUser.id || '');
-      let platformUserId = String(currentUser.id || '');
-
-      if (variants.length > 0) {
-        const [{ data: userRow }, { data: platformUserRow }] =
-          await Promise.all([
-            supabase
-              .from('users')
-              .select('id, phone, balance')
-              .in('phone', variants)
-              .limit(1)
-              .maybeSingle(),
-            supabase
-              .from('platform_users')
-              .select('id, phone, balance')
-              .in('phone', variants)
-              .limit(1)
-              .maybeSingle(),
-          ]);
-
-        if (platformUserRow?.id) {
-          platformUserId = String(platformUserRow.id);
-        }
-
-        if (userRow?.id) {
-          purchaseUserId = String(userRow.id);
-        } else if (platformUserRow) {
-          const fallbackId =
-            `user_${Date.now()}_${Math.random()
-              .toString(36)
-              .slice(2, 8)}`;
-
-          const { data: created } = await supabase
-            .from('users')
-            .insert({
-              id: fallbackId,
-              phone: platformUserRow.phone || phone,
-              balance: Number(
-                platformUserRow.balance ||
-                  currentUser.balance ||
-                  0,
-              ),
-            })
-            .select('id')
-            .maybeSingle();
-
-          if (created?.id) {
-            purchaseUserId = String(created.id);
-          }
-        }
-      }
 
       let result = await purchaseProduct(
-        purchaseUserId,
+        String(currentUser.id),
         productId,
         price,
         dailyIncome,
         term,
       );
-
-      if (
-        !result.success &&
-        /user not found/i.test(result.message || '') &&
-        platformUserId &&
-        platformUserId !== purchaseUserId
-      ) {
-        result = await purchaseProduct(
-          platformUserId,
-          productId,
-          price,
-          dailyIncome,
-          term,
-        );
-      }
 
       if (!result.success) {
         toast.error(result.message);
@@ -654,8 +586,7 @@ export default function ProductPage() {
       }
 
       await creditReferralCommissions(
-        platformUserId ||
-          updatedUser?.id ||
+        updatedUser?.id ||
           currentUser.id,
         updatedUser?.phone || phone,
         price,
