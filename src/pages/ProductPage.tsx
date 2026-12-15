@@ -884,3 +884,4 @@ export default function ProductPage() {
     </AppLayout>
   );
               }
+ 
