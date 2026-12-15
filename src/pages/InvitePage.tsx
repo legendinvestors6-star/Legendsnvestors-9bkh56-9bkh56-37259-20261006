@@ -36,14 +36,12 @@ export default function InvitePage() {
     const phone = currentUser?.phone || '';
     if (!phone) { setLoading(false); return; }
     try {
-      // 1. Team from DB - not localStorage
       const { data } = await supabase.rpc('get_team_stats', { p_phone: phone });
       const members = data || [];
       setTeam(members);
 
       if (members.length === 0) { setLoading(false); return; }
 
-      // 2. ✅ RULE: Commission ONLY when member BUYS a product - NOT on register / deposit / recharge
       const mIds = members.map((m: any) => String(m.member_id || m.id)).filter(Boolean);
       const mPhones = members.map((m: any) => m.member_phone).filter(Boolean);
       const [byId, byPhone] = await Promise.all([
@@ -83,7 +81,7 @@ export default function InvitePage() {
 
   const referralCode = String(currentUser.referralCode || currentUser.referral_code || '').trim();
   const referralUrl = referralCode && referralCode.toLowerCase() !== 'null'
-    ? `${window.location.origin}/#/register?ref=${encodeURIComponent(referralCode)}`
+    ? `${window.location.origin}/register?ref=${encodeURIComponent(referralCode)}`
     : '';
 
   const level1 = team.filter((m: any) => Number(m.level) === 1);
