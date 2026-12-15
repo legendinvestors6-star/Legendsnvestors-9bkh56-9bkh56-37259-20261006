@@ -546,138 +546,217 @@ export default function ProductPage() {
   );
 
   const handleBuy = async (
-    productId: number,
-    price: number,
-    dailyIncome: number,
-    term: number,
-    vip: number,
-  ) => {
-    if (!currentUser || buying !== null) return;
+  productId: number,
+  price: number,
+  dailyIncome: number,
+  term: number,
+  vip: number,
+) => {
+  if (!currentUser || buying !== null) return;
 
-    if (!confirm(`Buy VIP${vip} for ${formatUGX(price)}?`)) {
+  if (!confirm(`Buy VIP${vip} for ${formatUGX(price)}?`)) {
+    return;
+  }
+
+  setBuying(productId);
+
+  try {
+    const phone =
+      currentUser.phone ||
+      (currentUser as any).phone_number ||
+      '';
+    const variants = getPhoneVariants(phone);
+
+    let platformRow: any = null;
+    let userRow: any = null;
+
+    if (currentUser.id) {
+      const [pById, uById] = await Promise.all([
+        supabase
+          .from('platform_users')
+          .select('*')
+          .eq('id', currentUser.id)
+          .maybeSingle(),
+        supabase
+          .from('users')
+          .select('*')
+          .eq('id', currentUser.id)
+          .maybeSingle(),
+      ]);
+      platformRow = pById.data;
+      userRow = uById.data;
+    }
+
+    if (!platformRow && variants.length > 0) {
+      const { data } = await supabase
+        .from('platform_users')
+        .select('*')
+        .in('phone', variants)
+        .limit(1)
+        .maybeSingle();
+      platformRow = data;
+    }
+
+    if (!userRow && variants.length > 0) {
+      const { data } = await supabase
+        .from('users')
+        .select('*')
+        .in('phone', variants)
+        .limit(1)
+        .maybeSingle();
+      userRow = data;
+    }
+
+    const account = platformRow || userRow;
+    if (!account) {
+      toast.error('Account not found in database. Please log in again.');
       return;
     }
 
-    setBuying(productId);
+    const liveBalance = Number(
+      platformRow?.wallet_balance ??
+        platformRow?.balance ??
+        userRow?.balance ??
+        0,
+    );
 
-    try {
-      const phone =
-        currentUser.phone ||
-        currentUser.phone_number ||
-        '';
-      const variants = getPhoneVariants(phone);
+    if (liveBalance < price) {
+      toast.error(`Insufficient balance (${formatUGX(liveBalance)})`);
+      return;
+    }
 
-      let purchaseUserId = String(currentUser.id || '');
-      let platformUserId = String(currentUser.id || '');
+    const newBalance = liveBalance - price;
+    const now = new Date();
+    const endDate = new Date(
+      now.getTime() + term * 24 * 60 * 60 * 1000,
+    );
 
-      if (variants.length > 0) {
-        const [{ data: userRow }, { data: platformUserRow }] =
-          await Promise.all([
-            supabase
-              .from('users')
-              .select('id, phone, balance')
-              .in('phone', variants)
-              .limit(1)
-              .maybeSingle(),
-            supabase
-              .from('platform_users')
-              .select('id, phone, balance')
-              .in('phone', variants)
-              .limit(1)
-              .maybeSingle(),
-          ]);
+    if (platformRow) {
+      const { error } = await supabase
+        .from('platform_users')
+        .update({
+          balance: newBalance,
+          wallet_balance: newBalance,
+        })
+        .eq('id', platformRow.id);
 
-        if (platformUserRow?.id) {
-          platformUserId = String(platformUserRow.id);
-        }
-
-        if (userRow?.id) {
-          purchaseUserId = String(userRow.id);
-        } else if (platformUserRow) {
-          const fallbackId =
-            `user_${Date.now()}_${Math.random()
-              .toString(36)
-              .slice(2, 8)}`;
-
-          const { data: created } = await supabase
-            .from('users')
-            .insert({
-              id: fallbackId,
-              phone: platformUserRow.phone || phone,
-              balance: Number(
-                platformUserRow.balance ||
-                  currentUser.balance ||
-                  0,
-              ),
-            })
-            .select('id')
-            .maybeSingle();
-
-          if (created?.id) {
-            purchaseUserId = String(created.id);
-          }
-        }
-      }
-
-      let result = await purchaseProduct(
-        purchaseUserId,
-        productId,
-        price,
-        dailyIncome,
-        term,
-      );
-
-      if (
-        !result.success &&
-        /user not found/i.test(result.message || '') &&
-        platformUserId &&
-        platformUserId !== purchaseUserId
-      ) {
-        result = await purchaseProduct(
-          platformUserId,
-          productId,
-          price,
-          dailyIncome,
-          term,
-        );
-      }
-
-      if (!result.success) {
-        toast.error(result.message);
+      if (error) {
+        toast.error(`Balance update failed: ${error.message}`);
         return;
       }
-
-      const updatedUser = getCurrentUser();
-
-      if (updatedUser) {
-        setCurrentUser(updatedUser);
-      }
-
-      await creditReferralCommissions(
-        platformUserId ||
-          updatedUser?.id ||
-          currentUser.id,
-        updatedUser?.phone || phone,
-        price,
-      );
-
-      const nextProducts = await getUserProductsAsync(
-        updatedUser?.id || currentUser.id,
-        updatedUser?.phone || phone,
-      );
-
-      setUserProducts(nextProducts);
-      setShowMyProducts(true);
-      toast.success(result.message, { duration: 6000 });
-    } catch (error: any) {
-      console.error('Product purchase failed:', error);
-      toast.error(error?.message || 'Purchase failed');
-    } finally {
-      setBuying(null);
     }
-  };
 
-  if (!currentUser) return null;
+    if (userRow) {
+      const { error } = await supabase
+        .from('users')
+        .update({ balance: newBalance })
+        .eq('id', userRow.id);
+
+      if (error && !platformRow) {
+        toast.error(`Balance update failed: ${error.message}`);
+        return;
+      }
+    }
+
+    const primaryId = String(userRow?.id || platformRow?.id);
+    const secondaryId = String(platformRow?.id || userRow?.id);
+
+    let { error: prodErr } = await supabase
+      .from('user_products')
+      .insert({
+        user_id: primaryId,
+        product_id: productId,
+        price,
+        daily_income: dailyIncome,
+        purchase_date: now.toISOString(),
+        end_date: endDate.toISOString(),
+        status: 'active',
+      });
+
+    let activeUserId = primaryId;
+
+    if (prodErr && secondaryId !== primaryId) {
+      const retry = await supabase
+        .from('user_products')
+        .insert({
+          user_id: secondaryId,
+          product_id: productId,
+          price,
+          daily_income: dailyIncome,
+          purchase_date: now.toISOString(),
+          end_date: endDate.toISOString(),
+          status: 'active',
+        });
+      prodErr = retry.error;
+      if (!prodErr) {
+        activeUserId = secondaryId;
+      }
+    }
+
+    if (prodErr) {
+      if (platformRow) {
+        await supabase
+          .from('platform_users')
+          .update({
+            balance: liveBalance,
+            wallet_balance: liveBalance,
+          })
+          .eq('id', platformRow.id);
+      }
+      if (userRow) {
+        await supabase
+          .from('users')
+          .update({ balance: liveBalance })
+          .eq('id', userRow.id);
+      }
+      toast.error(`Product insert failed: ${prodErr.message}`);
+      return;
+    }
+
+    await supabase.from('transactions').insert({
+      user_id: activeUserId,
+      type: 'purchase',
+      amount: price,
+      status: 'completed',
+      description: `Purchased VIP${vip} - ${formatUGX(price)} - New ${formatUGX(newBalance)}`,
+      created_at: now.toISOString(),
+    });
+
+    const syncedUser = {
+      ...currentUser,
+      id: activeUserId,
+      phone: account.phone || phone,
+      balance: newBalance,
+    };
+    localStorage.setItem('legend_user', JSON.stringify(syncedUser));
+    setCurrentUser(syncedUser);
+
+    await creditReferralCommissions(
+      String(platformRow?.id || activeUserId),
+      syncedUser.phone,
+      price,
+    );
+
+    const nextProducts = await getUserProductsAsync(
+      activeUserId,
+      syncedUser.phone,
+    );
+    setUserProducts(nextProducts);
+    setShowMyProducts(true);
+
+    toast.success(
+      `VIP${vip} purchased! New balance ${formatUGX(newBalance)}`,
+      { duration: 6000 },
+    );
+  } catch (error: any) {
+    console.error('Product purchase failed:', error);
+    toast.error(error?.message || 'Purchase failed');
+  } finally {
+    setBuying(null);
+  }
+};
+
+if (!currentUser) return null;
 
   return (
     <AppLayout>
