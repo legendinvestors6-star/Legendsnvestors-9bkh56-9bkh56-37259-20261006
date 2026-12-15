@@ -661,13 +661,14 @@ export default function ProductPage() {
     const primaryId = String(userRow?.id || platformRow?.id);
     const secondaryId = String(platformRow?.id || userRow?.id);
 
-    let { error: prodErr } = await supabase
+        let { error: prodErr } = await supabase
       .from('user_products')
       .insert({
         user_id: primaryId,
-        product_id: productId,
+        product_id: String(productId),
         price,
         daily_income: dailyIncome,
+        term: term,
         purchase_date: now.toISOString(),
         end_date: endDate.toISOString(),
         status: 'active',
@@ -675,24 +676,35 @@ export default function ProductPage() {
 
     let activeUserId = primaryId;
 
- if (prodErr && secondaryId !== primaryId) {
-  const retry = await supabase
-    .from('user_products')
-    .insert({
-      user_id: secondaryId,
-      product_id: String(productId), // FIX 1 here too
-      price,
-      daily_income: dailyIncome,
-      term: term, // FIX 2 here too
-      purchase_date: now.toISOString(),
-      end_date: endDate.toISOString(),
-      status: 'active',
-    });
-  prodErr = retry.error;
-  if (!prodErr) {
-    activeUserId = secondaryId;
-  }
-}
+    if (prodErr && secondaryId !== primaryId) {
+      const retry = await supabase
+        .from('user_products')
+        .insert({
+          user_id: secondaryId,
+          product_id: String(productId),
+          price,
+          daily_income: dailyIncome,
+          term: term,
+          purchase_date: now.toISOString(),
+          end_date: endDate.toISOString(),
+          status: 'active',
+        });
+      prodErr = retry.error;
+      if (!prodErr) {
+        activeUserId = secondaryId;
+      }
+    }
+
+    if (prodErr) {
+      if (platformRow) {
+        await supabase
+          .from('platform_users')
+          .update({
+            balance: liveBalance,
+            wallet_balance: liveBalance,
+          })
+          .eq('id', platformRow.id);
+      }
       if (userRow) {
         await supabase
           .from('users')
@@ -701,7 +713,7 @@ export default function ProductPage() {
       }
       toast.error(`Product insert failed: ${prodErr.message}`);
       return;
-    }
+    } // <-- THIS } was missing - this is why it said Expected "finally"
 
     await supabase.from('transactions').insert({
       user_id: activeUserId,
