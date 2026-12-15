@@ -675,34 +675,39 @@ export default function ProductPage() {
 
     let activeUserId = primaryId;
 
-    if (prodErr && secondaryId !== primaryId) {
-      const retry = await supabase
-        .from('user_products')
-        .insert({
-          user_id: secondaryId,
-          product_id: productId,
-          price,
-          daily_income: dailyIncome,
-          purchase_date: now.toISOString(),
-          end_date: endDate.toISOString(),
-          status: 'active',
-        });
-      prodErr = retry.error;
-      if (!prodErr) {
-        activeUserId = secondaryId;
-      }
-    }
+    let { error: prodErr } = await supabase
+  .from('user_products')
+  .insert({
+    user_id: primaryId,
+    product_id: String(productId), // FIX 1: 1 -> "1", uuid column rejects numbers
+    price,
+    daily_income: dailyIncome,
+    term: term, // FIX 2: you had term in handleBuy() but never inserted it
+    purchase_date: now.toISOString(),
+    end_date: endDate.toISOString(),
+    status: 'active',
+  });
 
-    if (prodErr) {
-      if (platformRow) {
-        await supabase
-          .from('platform_users')
-          .update({
-            balance: liveBalance,
-            wallet_balance: liveBalance,
-          })
-          .eq('id', platformRow.id);
-      }
+let activeUserId = primaryId;
+
+if (prodErr && secondaryId !== primaryId) {
+  const retry = await supabase
+    .from('user_products')
+    .insert({
+      user_id: secondaryId,
+      product_id: String(productId), // FIX 1 here too
+      price,
+      daily_income: dailyIncome,
+      term: term, // FIX 2 here too
+      purchase_date: now.toISOString(),
+      end_date: endDate.toISOString(),
+      status: 'active',
+    });
+  prodErr = retry.error;
+  if (!prodErr) {
+    activeUserId = secondaryId;
+  }
+}
       if (userRow) {
         await supabase
           .from('users')
