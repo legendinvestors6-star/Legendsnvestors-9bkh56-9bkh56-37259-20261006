@@ -577,20 +577,15 @@ if (!confirm(`Buy VIP${vip} for ${formatUGX(price)}?`)) {
     let userRow: any = null;
 
     if (currentUser.id) {
-      const [pById, uById] = await Promise.all([
-        supabase
-          .from('platform_users')
-          .select('*')
-          .eq('id', currentUser.id)
-          .maybeSingle(),
-        supabase
-          .from('users')
-          .select('*')
-          .eq('id', currentUser.id)
-          .maybeSingle(),
-      ]);
-      platformRow = pById.data;
-      userRow = uById.data;
+  const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(currentUser.id || ''));
+  
+  const pById = isUuid
+    ? await supabase.from('platform_users').select('*').eq('id', currentUser.id).maybeSingle()
+    : { data: null };
+  const uById = await supabase.from('users').select('*').eq('id', currentUser.id).maybeSingle();
+  
+  platformRow = pById.data;
+  userRow = uById.data;
     }
 
     if (!platformRow && variants.length > 0) {
