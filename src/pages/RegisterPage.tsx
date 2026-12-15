@@ -1,14 +1,24 @@
 import { useState, useEffect } from 'react';
-import { useNavigate, Link, useSearchParams } from 'react-router-dom';
+import { useNavigate, Link } from 'react-router-dom';
 import { Eye, EyeOff, Phone, Lock, Gift, User } from 'lucide-react';
 import { toast } from 'sonner';
 import { REGISTRATION_BONUS } from '@/constants/products';
 import { supabase } from '@/lib/supabase';
 
+// Works for BOTH /register?ref=XXX and /#/register?ref=XXX (HashRouter)
+function getRefFromUrl() {
+  const fromSearch = new URLSearchParams(window.location.search).get('ref');
+  if (fromSearch) return fromSearch;
+  const hash = window.location.hash; // "#/register?ref=LEGEND123"
+  if (hash.includes('?')) {
+    return new URLSearchParams(hash.split('?')[1]).get('ref');
+  }
+  return null;
+}
+
 export default function RegisterPage() {
   const navigate = useNavigate();
-  const [params] = useSearchParams();
-  const urlRef = (params.get('ref') || '').trim().toUpperCase();
+  const urlRef = (getRefFromUrl() || '').trim().toUpperCase();
   const initialRef = urlRef || localStorage.getItem('referred_by') || '';
   const isFromLink = !!urlRef;
 
@@ -56,7 +66,7 @@ export default function RegisterPage() {
         } else {
           toast.error('Invalid referral code');
           setLoading(false);
-          return; // FIX: Do not create user with NULL referred_by
+          return;
         }
       }
 
@@ -187,4 +197,4 @@ export default function RegisterPage() {
       </div>
     </div>
   );
-    }
+}
