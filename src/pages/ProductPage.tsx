@@ -554,9 +554,15 @@ export default function ProductPage() {
 ) => {
   if (!currentUser || buying !== null) return;
 
-  if (!confirm(`Buy VIP${vip} for ${formatUGX(price)}?`)) {
-    return;
-  }
+if (!currentUser.id) {
+  toast.error('Not logged in as this user - please login again');
+  navigate('/login');
+  return;
+}
+
+if (!confirm(`Buy VIP${vip} for ${formatUGX(price)}?`)) {
+  return;
+}
 
   setBuying(productId);
 
