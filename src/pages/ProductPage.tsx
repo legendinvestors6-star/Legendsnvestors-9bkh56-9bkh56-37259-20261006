@@ -660,10 +660,12 @@ export default function ProductPage() {
 
     const primaryId = String(userRow?.id || platformRow?.id);
     const secondaryId = String(platformRow?.id || userRow?.id);
+    const productRowId = crypto.randomUUID();
 
     let { error: prodErr } = await supabase
       .from('user_products')
       .insert({
+        id: productRowId,
         user_id: primaryId,
         product_id: productId,
         price,
@@ -679,6 +681,7 @@ export default function ProductPage() {
       const retry = await supabase
         .from('user_products')
         .insert({
+          id: productRowId,
           user_id: secondaryId,
           product_id: productId,
           price,
