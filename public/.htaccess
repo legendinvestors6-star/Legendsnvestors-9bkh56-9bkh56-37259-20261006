@@ -1,0 +1,4 @@
+legendinvestors6-star/
+  public/
+    .htaccess  <-- move it here
+  src/
