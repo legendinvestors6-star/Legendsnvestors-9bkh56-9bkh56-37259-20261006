@@ -1,7 +1,7 @@
 import type { Product } from '@/types';
 
 export const PRODUCTS: Product[] = [
-  { id: 1, vip: 1, name: 'VIP 1 Legend One BMW', price: 30000, dailyIncome: 4500, totalIncome: 270000, term: 60 },
+  { id: 1, vip: 1, name: 'VIP 1 Legend One BMW', price: 20000, dailyIncome: 3000, totalIncome: 270000, term: 60 },
   { id: 2, vip: 2, name: 'VIP 2 Legend One BMW', price: 42000, dailyIncome: 9000, totalIncome: 540000, term: 60 },
   { id: 3, vip: 3, name: 'VIP 3 Legend One BMW', price: 50000, dailyIncome: 11000, totalIncome: 660000, term: 60 },
   { id: 4, vip: 4, name: 'VIP 4 Legend One BMW', price: 68000, dailyIncome: 15000, totalIncome: 900000, term: 60 },
