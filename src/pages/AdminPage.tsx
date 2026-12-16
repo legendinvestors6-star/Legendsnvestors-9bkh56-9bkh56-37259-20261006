@@ -763,8 +763,6 @@ export default function AdminPage() {
               Refresh products ({allUserProducts.length} purchases)
             </button>
             const purchases = allUserProducts.filter((item) => item.productId === product.id || item.product_id === product.id);
-              const purchases = allUserProducts.filter((item) => item.productId === product.id || item.product_id === product.id);
-              // AFTER (fixed - String vs String):
               const purchases = allUserProducts.filter((item) => String(item.productId) === String(product.id) || String(item.product_id) === String(product.id));
               return (
                 <div key={product.id} className="rounded-2xl p-4" style={{ background: '#111', border: '1px solid #2a2a2a' }}>
