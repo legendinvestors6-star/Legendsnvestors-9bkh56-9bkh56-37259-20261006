@@ -88,7 +88,7 @@ export default function RegulationPage() {
         <p>Register only / deposit only = <strong className="text-white">NO commission</strong>. Your friend must buy a product.</p>
         <p>When a Level 2 team member buys a product, you will receive a <strong className="text-[#c9a84c]">2%</strong> cash reward.</p>
         <p>When a Level 3 team member buys a product, you will receive a <strong className="text-[#c9a84c]">1%</strong> cash reward.</p>
-        <p>Register to receive a <strong className="text-[#c9a84c]">9,000 UGX</strong> bonus. Minimum deposit is <strong className="text-[#c9a84c]">30,000 UGX</strong> (covers VIP 1 entry product) and minimum withdrawal is <strong className="text-[#c9a84c]">9,000 UGX</strong>. The withdrawal fee is 16%.</p>
+        <p>Register to receive a <strong className="text-[#c9a84c]">9,000 UGX</strong> bonus. Minimum deposit is <strong className="text-[#c9a84c]">15,000 UGX</strong> (covers VIP 1 entry product) and minimum withdrawal is <strong className="text-[#c9a84c]">9,000 UGX</strong>. The withdrawal fee is 16%.</p>
         <p>Each product runs for 60 days. Income is settled every 24 hours.</p>
         <p>Task rewards: Invite 5 Level 1 investors who buy a product → claim <strong className="text-[#c9a84c]">10,000 UGX</strong>. Invite 10 → <strong className="text-[#c9a84c]">40,000 UGX</strong>. Invite 30 → <strong className="text-[#c9a84c]">130,000 UGX</strong>. Invite 60 → <strong className="text-[#c9a84c]">280,000 UGX</strong>.</p>
       </div>
