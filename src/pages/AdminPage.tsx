@@ -614,7 +614,7 @@ export default function AdminPage() {
                     </div>
                   </div>
                   <p className="text-gray-400 text-sm mt-4">Referral Code: <span className="text-blue-400 font-medium">{user.referralCode}</span></p>
-                  <div className="grid grid-cols-3 gap-2 mt-4">
+                  <div className="grid grid-cols-4 gap-2 mt-4">
                     <button type="button" onClick={() => setOpenTeam({ ...openTeam, [user.id]: !isTeamOpen })} className="py-3 rounded-xl text-sm font-bold text-blue-400 flex items-center justify-center gap-1.5" style={{ background: '#1e3a8a' }}>
                       <Users size={15} /> {isTeamOpen ? 'Hide Team' : 'View Team'}
                     </button>
@@ -623,6 +623,9 @@ export default function AdminPage() {
                     </button>
                     <button type="button" onClick={() => void handleBlockUser(user)} className="py-3 rounded-xl text-sm font-bold text-red-400 flex items-center justify-center gap-1.5" style={{ background: '#4a1a1a' }}>
                       <Shield size={15} /> {user.isBlocked ? 'Unban' : 'Ban'}
+                    </button>
+                    <button type="button" onClick={() => void handleDeleteUser(user)} className="py-3 rounded-xl text-sm font-bold text-white flex items-center justify-center gap-1.5" style={{ background: '#7f1d1d' }}>
+                      <Trash2 size={15} /> Delete
                     </button>
                   </div>
                   {isTeamOpen && (
