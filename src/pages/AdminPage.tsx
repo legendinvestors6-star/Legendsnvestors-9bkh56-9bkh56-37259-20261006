@@ -767,7 +767,10 @@ export default function AdminPage() {
 
             // AFTER:
             {productsWithStats.map((product, index) => {
+              // BEFORE (broken - "1" !== 1):
               const purchases = allUserProducts.filter((item) => item.productId === product.id || item.product_id === product.id);
+              // AFTER (fixed - String vs String):
+              const purchases = allUserProducts.filter((item) => String(item.productId) === String(product.id) || String(item.product_id) === String(product.id));
               return (
                 <div key={product.id} className="rounded-2xl p-4" style={{ background: '#111', border: '1px solid #2a2a2a' }}>
                   <div className="flex justify-between gap-3">
