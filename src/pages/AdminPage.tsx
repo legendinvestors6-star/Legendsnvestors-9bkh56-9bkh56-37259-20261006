@@ -762,12 +762,7 @@ export default function AdminPage() {
             <button type="button" onClick={() => void loadAllFromSupabase()} className="w-full py-2 rounded-xl text-xs text-[#c9a84c]" style={{ background: '#111', border: '1px solid rgba(201,168,76,0.2)' }}>
               Refresh products ({allUserProducts.length} purchases)
             </button>
-            // BEFORE (now, broken):
-            {productsWithStats.map((product, index) => (
-
-            // AFTER:
-            {productsWithStats.map((product, index) => {
-              // BEFORE (broken - "1" !== 1):
+            const purchases = allUserProducts.filter((item) => item.productId === product.id || item.product_id === product.id);
               const purchases = allUserProducts.filter((item) => item.productId === product.id || item.product_id === product.id);
               // AFTER (fixed - String vs String):
               const purchases = allUserProducts.filter((item) => String(item.productId) === String(product.id) || String(item.product_id) === String(product.id));
