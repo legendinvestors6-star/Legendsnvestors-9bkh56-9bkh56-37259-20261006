@@ -11,14 +11,22 @@ const messages = [
   '3. Daily return rate of 27%-45%, recover all funds in 2-3 days and continue to profit.',
   '4. Invite others to invest and immediately receive a cash reward equal to 40% of their investment amount.',
   '5. Product earnings are automatically credited to your account every 24 hours and can be withdrawn at any time.',
-  '6. Legend will be launched in Uganda on December , 2026.',
+  '6. Legend will be launched in Uganda on December 2026.',
   '7. Join the Telegram group to learn more about making money.',
 ];
 
 export default function MessageNotification({ onClose }: Props) {
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ background: 'rgba(0,0,0,0.85)' }}>
-      <div className="w-full max-w-sm rounded-3xl overflow-hidden" style={{ background: '#1a1a1a', border: '1px solid rgba(201,168,76,0.3)' }}>
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-4"
+      style={{ background: 'rgba(0,0,0,0.85)' }}
+      onClick={onClose}
+    >
+      <div
+        className="w-full max-w-sm rounded-3xl overflow-hidden"
+        style={{ background: '#1a1a1a', border: '1px solid rgba(201,168,76,0.3)' }}
+        onClick={(e) => e.stopPropagation()}
+      >
         {/* Header */}
         <div className="p-5 pb-3" style={{ background: 'rgba(201,168,76,0.08)' }}>
           <div className="flex items-start justify-between">
@@ -58,6 +66,13 @@ export default function MessageNotification({ onClose }: Props) {
             </div>
             <span className="text-[#c9a84c] text-sm">Click to jump to the official Telegram channel &gt;</span>
           </a>
+
+          <button
+            onClick={onClose}
+            className="w-full mt-2 py-3 rounded-xl font-black text-sm text-black gold-gradient"
+          >
+            Got It
+          </button>
         </div>
       </div>
     </div>
