@@ -13,7 +13,7 @@ export const PRODUCTS: Product[] = [
   { id: 10, vip: 10, name: 'VIP 10 Legend One BMW', price: 250000, dailyIncome: 80000, totalIncome: 4800000, term: 60 },
   { id: 11, vip: 11, name: 'VIP 11 Legend One BMW', price: 550000, dailyIncome: 150000, totalIncome: 9000000, term: 60 },
   { id: 12, vip: 12, name: 'VIP 12 Legend One BMW', price: 800000, dailyIncome: 200000, totalIncome: 12000000, term: 60 },
-  { id: 13, vip: 13, name: 'VIP 13 Legend One BMW', price: 1100000, dailyIncome: 2500000, totalIncome: 15000000, term: 60 },
+  { id: 13, vip: 13, name: 'VIP 13 Legend One BMW', price: 1100000, dailyIncome: 250000, totalIncome: 15000000, term: 60 },
 ];
 
 export const REGISTRATION_BONUS = 9000;
