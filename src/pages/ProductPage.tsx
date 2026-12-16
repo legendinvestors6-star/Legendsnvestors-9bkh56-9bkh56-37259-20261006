@@ -873,11 +873,7 @@ if (!currentUser) return null;
       </div>
 
       <div className="px-4 space-y-3 pb-4">
-        // BEFORE - you found this:
-{PRODUCTS.map((product, index) => (
-
-// AFTER:
-{productsWithStats.map((product, index) => (
+        {PRODUCTS.map((product, index) => (
           <div
             key={product.id}
             className="rounded-2xl overflow-hidden"
