@@ -2,7 +2,7 @@ import { Toaster } from "@/components/ui/toaster";
 import { Toaster as Sonner } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { BrowserRouter, Routes, Route } from "react-router-dom";
+import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
 import Index from "./pages/Index";
 import NotFound from "./pages/NotFound";
 import LoginPage from "./pages/LoginPage";
@@ -25,8 +25,18 @@ import AboutPage from "./pages/AboutPage";
 import RegulationPage from "./pages/RegulationPage";
 import AdminPage from "./pages/AdminPage";
 import RedeemGiftPage from "./pages/RedeemGiftPage";
+import { getCurrentUser } from "./lib/storage";
 
 const queryClient = new QueryClient();
+
+// PRIVATE: Only admin can open admin page. Everyone else -> login
+function ProtectedAdmin() {
+  const user = getCurrentUser();
+  if (!user?.isAdmin) {
+    return <Navigate to="/login" replace />;
+  }
+  return <AdminPage />;
+}
 
 const App = () => (
   <QueryClientProvider client={queryClient}>
@@ -56,7 +66,10 @@ const App = () => (
           <Route path="/about" element={<AboutPage />} />
           <Route path="/regulation" element={<RegulationPage />} />
           <Route path="/redeem" element={<RedeemGiftPage />} />
-          <Route path="/admin" element={<AdminPage />} />
+          {/* SECRET ADMIN LINK - only you know this */}
+          <Route path="/legend-control-2026" element={<ProtectedAdmin />} />
+          {/* Old /admin link now just goes to login - no one can guess admin exists */}
+          <Route path="/admin" element={<Navigate to="/login" replace />} />
           <Route path="*" element={<NotFound />} />
         </Routes>
       </BrowserRouter>
