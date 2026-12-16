@@ -6,8 +6,8 @@ import { supabase } from '@/lib/supabase';
 
 type RechargeStatus = 'idle' | 'loading' | 'verifying' | 'success' | 'failed' | 'timeout';
 
-const MIN_AMOUNT = 30000;
-const MAX_AMOUNT = 1500000;
+const MIN_AMOUNT = 15000;
+const MAX_AMOUNT = 1100000;
 const POLL_INTERVAL_MS = 3000;
 const MAX_POLL_ATTEMPTS = 40;
 
