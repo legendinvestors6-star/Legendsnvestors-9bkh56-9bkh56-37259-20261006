@@ -366,7 +366,17 @@ export default function AdminPage() {
     toast.success(shouldBlock ? 'User banned.' : 'User unbanned.');
     setRefresh((value) => value + 1);
   };
-
+  
+  const handleDeleteUser = async (user: AdminUser) => {
+  if (!window.confirm(`DELETE ${user.phone}?\n\nThis deletes user + their products. Cannot be undone.`)) return;
+  const { error: pErr } = await supabase.from('user_products').delete().eq('user_id', user.id);
+  if (pErr) { toast.error('Could not delete products: ' + pErr.message); return; }
+  const { error } = await supabase.from('platform_users').delete().eq('id', user.id);
+  if (error) { toast.error('Could not delete user: ' + error.message); return; }
+  toast.success('User deleted.');
+  setRefresh((v) => v + 1);
+};
+  
   // ✅ FIXED: Approve deducts balance, Reject does NOT deduct
   const handleWithdrawalDecision = async (order: (typeof withdrawOrders)[number], decision: 'approve' | 'reject') => {
     if (processingWithdrawId) return;
