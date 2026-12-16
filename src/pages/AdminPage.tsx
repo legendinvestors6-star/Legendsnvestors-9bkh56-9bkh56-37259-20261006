@@ -595,7 +595,7 @@ export default function AdminPage() {
                       {user.isBlocked && <span className="inline-block mt-1 px-2 py-0.5 rounded-full text-[10px] font-black bg-red-500/20 text-red-400">BANNED</span>}
                     </div>
                   </div>
-                  <div className="grid grid-cols-4 gap-2 mt-4">
+                  <div className="grid grid-cols-3 gap-2 mt-4">
                     <div className="rounded-xl p-3 text-center" style={{ background: '#1f2937' }}>
                       <p className="text-blue-400 font-black text-sm leading-tight">{formatUGX(user.cumulativeIncome)}</p>
                       <p className="text-gray-400 text-xs mt-1 leading-tight">Total<br />Earned</p>
