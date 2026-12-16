@@ -254,8 +254,9 @@ export default function AdminPage() {
   const allUserProducts = supaProducts.map((product: any) => ({
     ...product,
     userId: String(product.user_id || ''),
-    productId: product.product_id,
-    product_id: product.product_id,
+    // ✅ FIXED: force to String so "1" matches 1
+    productId: String(product.product_id ?? ''),
+    product_id: String(product.product_id ?? ''),
     productName: product.product_name,
     price: product.price,
     dailyIncome: product.daily_income,
@@ -263,6 +264,19 @@ export default function AdminPage() {
     status: product.status,
     source: 'SUPABASE',
   }));
+
+  // ✅ FIXED: Products tab counts - String vs Number fix
+  const productsWithStats = PRODUCTS.map((prod: any) => {
+    const target = String(prod.id);
+    const mine = allUserProducts.filter((p: any) => String(p.product_id) === target);
+    const active = mine.filter((p: any) => String(p.status || '').toLowerCase() === 'active');
+    return {
+      ...prod,
+      purchases: mine.length,
+      active: active.length,
+      revenue: mine.reduce((s: number, p: any) => s + Number(p.price || 0), 0),
+    };
+  });
 
   const pendingRechargeCount = rechargeOrders.filter((order) => String(order.status).toLowerCase() === 'pending').length;
   const pendingWithdrawals = withdrawOrders.filter((order) => String(order.status).toLowerCase() === 'pending');
