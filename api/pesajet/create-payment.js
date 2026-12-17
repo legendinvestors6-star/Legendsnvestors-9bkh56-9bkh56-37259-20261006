@@ -9,11 +9,18 @@ function normalizeUgandaPhone(value) {
 function phoneForPesaJet(phoneWithPlus) {
   return String(phoneWithPlus || '').replace(/\D/g, '');
 }
+
+// ✅ FIXED: 070... now correctly = 70, not 07
 function getProvider(value, phoneNumber) {
   const digits = String(phoneNumber || '').replace(/\D/g, '');
-  const prefix = digits.startsWith('256') ? digits.slice(3, 5) : digits.slice(0, 2);
-  if (['75', '70'].includes(prefix)) return 'airtel';
-  if (['77', '78', '76'].includes(prefix)) return 'mtn';
+  let prefix = '';
+  if (digits.startsWith('256') && digits.length === 12) prefix = digits.slice(3, 5);
+  else if (digits.startsWith('0') && digits.length === 10) prefix = digits.slice(1, 3);
+  else prefix = digits.slice(0, 2);
+
+  if (['70', '75', '74'].includes(prefix)) return 'airtel';
+  if (['77', '78', '76', '79'].includes(prefix)) return 'mtn';
+
   const provider = String(value || '').trim().toLowerCase();
   if (provider === 'mtn' || provider === 'airtel') return provider;
   throw new Error('Choose MTN or Airtel.');
@@ -58,7 +65,6 @@ export default async function handler(req, res) {
 
   const db = createClient(supabaseUrl, serviceRoleKey, { auth: { persistSession: false, autoRefreshToken: false } });
 
-  // FIXED: Look in platform_users FIRST (your real users table), then users
   let existingUser = null;
   const { data: byIdPlatform } = await db.from('platform_users').select('id, phone').eq('id', String(requestedUserId)).maybeSingle();
   if (byIdPlatform) existingUser = byIdPlatform;
@@ -96,7 +102,6 @@ export default async function handler(req, res) {
     return res.status(400).json({ success: false, error: error instanceof Error ? error.message : 'Invalid payment details.' });
   }
 
-  // Check existing in BOTH tables
   const { data: existingOrder } = await db.from('investment_packages').select('id, status').eq('id', reference).maybeSingle();
   if (existingOrder) {
     return res.status(200).json({ success: true, status: 'accepted', reference, order_id: existingOrder.id, message: 'Payment request already exists.' });
@@ -106,7 +111,6 @@ export default async function handler(req, res) {
     return res.status(200).json({ success: true, status: 'accepted', reference, order_id: reference, message: 'Payment request already exists.' });
   }
 
-  // FIXED: Insert into BOTH tables - investment_packages (for old UI) + pesajet_transactions (for crediting)
   await db.from('investment_packages').insert({
     id: reference, user_id: finalUserId, amount: paymentAmount,
     product_name: 'RECHARGE', status: 'pending', payment_method: providerValue,
@@ -139,7 +143,6 @@ export default async function handler(req, res) {
       await db.from('pesajet_transactions').update({ status: 'failed' }).eq('order_id', reference);
       return res.status(502).json({ success: false, reference, error: 'The provider response could not be confirmed. Check order status before retrying.' });
     }
-    // Save PesaJet's real transaction ID in BOTH tables
     await db.from('investment_packages').update({ pesajet_id: transactionId }).eq('id', reference).eq('status', 'pending');
     await db.from('pesajet_transactions').update({ transaction_id: transactionId, pesajet_id: transactionId }).eq('order_id', reference);
     console.log('PesaJet accepted:', { reference, transactionId, provider: providerValue });
@@ -150,4 +153,4 @@ export default async function handler(req, res) {
     await db.from('pesajet_transactions').update({ status: 'failed' }).eq('order_id', reference);
     return res.status(502).json({ success: false, reference, error: 'The payment request result is uncertain. Check recharge status before retrying.' });
   }
-    }
+}
