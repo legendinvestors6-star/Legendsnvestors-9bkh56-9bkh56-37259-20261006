@@ -53,8 +53,8 @@ export default async function handler(req: any, res: any) {
   const { amount, phone, provider, reference, user_id } = req.body || {};
   const paymentAmount = Number(amount);
 
-  if (!Number.isFinite(paymentAmount) || paymentAmount < 30000 || paymentAmount > 1500000) {
-    return res.status(400).json({ success: false, error: 'Amount must be between UGX 30,000 and UGX 1,500,000.' });
+  if (!Number.isFinite(paymentAmount) || paymentAmount < 15000 || paymentAmount > 1100000) {
+    return res.status(400).json({ success: false, error: 'Amount must be between UGX 15,000 and UGX 1,100,000.' });
   }
   if (!reference || !user_id) {
     return res.status(400).json({ success: false, error: 'Missing payment reference or user ID.' });
