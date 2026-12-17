@@ -8,11 +8,15 @@ function normalizeUgandaPhone(value: any) {
 }
 
 function getProvider(provider: any, phone: any) {
-  // Auto-detect from number - 075/070 = airtel, 077/078/076 = mtn
+  // ✅ FIXED: 070... = 70, not 07
   const digits = String(phone || '').replace(/\D/g, '');
-  const prefix = digits.startsWith('256') ? digits.slice(3, 5) : digits.slice(0, 2);
-  if (['75', '70'].includes(prefix)) return 'airtel';
-  if (['77', '78', '76'].includes(prefix)) return 'mtn';
+  let prefix = '';
+  if (digits.startsWith('256') && digits.length === 12) prefix = digits.slice(3, 5);
+  else if (digits.startsWith('0') && digits.length === 10) prefix = digits.slice(1, 3);
+  else prefix = digits.slice(0, 2);
+
+  if (['75', '70', '74'].includes(prefix)) return 'airtel';
+  if (['77', '78', '76', '79'].includes(prefix)) return 'mtn';
   const n = String(provider || '').trim().toLowerCase();
   if (n === 'mtn' || n === 'airtel') return n;
   throw new Error('Choose MTN or Airtel.');
@@ -80,7 +84,6 @@ export default async function handler(req: any, res: any) {
   const paymentsUrl = 'https://payments.pesajet.com/api/v1/payments';
 
   try {
-    // Write to ALL 3 tables so every frontend page finds it
     const { error: insertError } = await supabase.from('pesajet_transactions').insert({
       order_id: String(reference),
       user_id: String(user_id),
@@ -106,7 +109,6 @@ export default async function handler(req: any, res: any) {
       created_at: new Date().toISOString(),
     });
 
-    // THIS is the table your Status page reads from
     await supabase.from('investment_packages').insert({
       id: String(reference),
       user_id: String(user_id),
@@ -121,7 +123,6 @@ export default async function handler(req: any, res: any) {
 
     console.log('Sending to PesaJet:', { amount: paymentAmount, provider: providerValue, phone: normalizedPhone, reference });
 
-    // FIXED: Correct PesaJet format - X-API-Key + ONLY 5 fields
     const providerResponse = await fetch(paymentsUrl, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-API-Key': apiKey },
@@ -173,4 +174,4 @@ export default async function handler(req: any, res: any) {
     await supabase.from('investment_packages').update({ status: 'failed' }).eq('id', String(reference));
     return res.status(502).json({ success: false, error: 'Could not contact the payment provider.' });
   }
-                                            }
+                                                          }
