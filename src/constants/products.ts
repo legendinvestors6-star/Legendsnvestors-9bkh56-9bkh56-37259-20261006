@@ -29,7 +29,7 @@ export const LEVEL1_RATE = 0.27;
 export const LEVEL2_RATE = 0.02;
 export const LEVEL3_RATE = 0.01;
 export const TELEGRAM_LINK = 'https://t.me/+qNcsoUpxpG4yNTY0';
-export const CUSTOMER_SERVICE = '+966557067827';
+export const CUSTOMER_SERVICE = '+256731967258';
 
 export function formatUGX(n: number): string {
   return `UGX ${n.toLocaleString()}`;
