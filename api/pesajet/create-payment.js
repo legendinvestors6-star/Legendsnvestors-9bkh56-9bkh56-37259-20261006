@@ -44,8 +44,8 @@ export default async function handler(req, res) {
   }
   const { amount, phone, phone_number, provider, reference, user_id: requestedUserId } = req.body || {};
   const paymentAmount = Number(amount);
-  if (!Number.isSafeInteger(paymentAmount) || paymentAmount < 30000 || paymentAmount > 1500000) {
-    return res.status(400).json({ success: false, error: 'Amount must be between UGX 30,000 and UGX 1,500,000.' });
+  if (!Number.isSafeInteger(paymentAmount) || paymentAmount < 15000 || paymentAmount > 1100000) {
+    return res.status(400).json({ success: false, error: 'Amount must be between UGX 15,000 and UGX 1,100,000.' });
   }
   if (typeof reference !== 'string' || !/^[A-Za-z0-9_-]{1,100}$/.test(reference) || !requestedUserId) {
     return res.status(400).json({ success: false, error: 'Missing or invalid payment reference or user ID.' });
