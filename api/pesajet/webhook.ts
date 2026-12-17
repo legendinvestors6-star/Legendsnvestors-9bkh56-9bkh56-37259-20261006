@@ -22,7 +22,7 @@ export default async function handler(req: any, res: any) {
     return res.status(200).json({
       reference,
       status: 'pending',
-      amount: amount || 30000,
+      amount: amount || 15000,
       phone: phone || '0756406186',
       message: 'STK Push initiated'
     });
