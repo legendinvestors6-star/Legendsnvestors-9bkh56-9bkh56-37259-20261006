@@ -56,7 +56,7 @@ export default function RechargePage() {
   const pollTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pollAttempts = useRef(0);
   const activeOrder = useRef<{ id: string; userId: string; reference: string } | null>(null);
-  const [amount, setAmount] = useState('30000');
+  const [amount, setAmount] = useState('15000');
   const [phone, setPhone] = useState('');
   const [provider, setProvider] = useState<'mtn' | 'airtel'>('airtel');
   const [status, setStatus] = useState<RechargeStatus>('idle');
