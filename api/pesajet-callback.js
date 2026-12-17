@@ -28,8 +28,9 @@ function getPaymentStatus(payload) {
       ['success', 'successful', 'completed', 'paid', 'approved', 'confirmed', 'submitted'].includes(status)) {
     return 'success';
   }
-  if (['payment.failed', 'payment.cancelled', 'payment.canceled'].includes(event) ||
-      ['failed', 'cancelled', 'canceled', 'rejected', 'expired'].includes(status)) {
+  // FIXED: added timed_out, timeout, expired, failure
+  if (['payment.failed', 'payment.cancelled', 'payment.canceled', 'payment.timed_out', 'payment.timeout', 'payment.expired'].includes(event) ||
+      ['failed', 'failure', 'cancelled', 'canceled', 'rejected', 'expired', 'timed_out', 'timeout', 'timedout'].includes(status)) {
     return 'failed';
   }
   return 'pending';
@@ -56,17 +57,25 @@ export default async function handler(req, res) {
   try { payload = JSON.parse(rawBody.toString('utf8')); }
   catch { return res.status(400).json({ ok: false, error: 'Invalid JSON payload' }); }
 
-  console.log('PesaJet callback received:', JSON.stringify(payload).slice(0, 1000));
+  console.log('PesaJet callback received:', JSON.stringify(payload).slice(0, 2000));
 
   const payment = payload?.data ?? payload;
+
+  // FIXED: collect ALL possible references - PesaJet sends different names
   const reference =
     payment?.reference ||
     payment?.order_id ||
     payment?.orderId ||
     payment?.external_reference ||
+    payment?.external_id ||
+    payment?.transaction_id ||
+    payment?.transactionId ||
+    payment?.id ||
     payment?.metadata?.reference ||
     payment?.metadata?.order_id ||
-    payload?.reference;
+    payment?.metadata?.orderId ||
+    payload?.reference ||
+    payload?.transaction_id;
 
   if (!reference || typeof reference !== 'string') {
     return res.status(200).json({ ok: true, message: 'Missing reference' });
@@ -83,23 +92,45 @@ export default async function handler(req, res) {
     auth: { persistSession: false, autoRefreshToken: false },
   });
 
-  if (paymentStatus === 'failed') {
-    await supabase
-      .from('investment_packages')
-      .update({ status: 'failed' })
-      .eq('id', reference)
-      .eq('status', 'pending');
-    return res.status(200).json({ ok: true, message: 'Failed payment recorded' });
+  // FIXED: Resolve real order_id - reference might be PesaJet transaction_id, not your order id
+  let orderId = reference;
+
+  // 1. Try pesajet_transactions table first - it maps pesajet_id -> order_id
+  const { data: tx } = await supabase
+    .from('pesajet_transactions')
+    .select('order_id, transaction_id, reference')
+    .or(`transaction_id.eq.${reference},reference.eq.${reference},order_id.eq.${reference}`)
+    .maybeSingle();
+
+  if (tx?.order_id) orderId = tx.order_id;
+
+  // 2. If still not found, try recharge_orders
+  if (!tx) {
+    const { data: ro } = await supabase
+      .from('recharge_orders')
+      .select('id')
+      .or(`id.eq.${reference},transaction_id.eq.${reference},reference.eq.${reference}`)
+      .maybeSingle();
+    if (ro?.id) orderId = ro.id;
   }
 
+  if (paymentStatus === 'failed') {
+    // FIXED: mark failed in ALL tables, not just investment_packages
+    await supabase.from('investment_packages').update({ status: 'failed' }).eq('id', orderId).eq('status', 'pending');
+    await supabase.from('recharge_orders').update({ status: 'failed' }).eq('id', orderId);
+    await supabase.from('pesajet_transactions').update({ status: 'failed' }).or(`order_id.eq.${orderId},transaction_id.eq.${reference},reference.eq.${reference}`);
+    return res.status(200).json({ ok: true, message: 'Failed / timed out payment recorded' });
+  }
+
+  // SUCCESS path
   const { data: order, error: findError } = await supabase
     .from('investment_packages')
     .select('id, user_id, amount, status, credited')
-    .eq('id', reference)
+    .eq('id', orderId)
     .maybeSingle();
 
   if (findError || !order) {
-    console.error('Order not found for reference:', reference, findError?.message);
+    console.error('Order not found for reference:', reference, 'resolved:', orderId, findError?.message);
     return res.status(200).json({ ok: true, message: 'Order not found, ignoring' });
   }
 
@@ -107,19 +138,17 @@ export default async function handler(req, res) {
     return res.status(200).json({ ok: true, message: 'Already processed' });
   }
 
-  // ===== FIXED: Credit via SQL function - credits LOGGED-IN user, not phone owner =====
-  // This handles both users + platform_users, and any phone number
-  const { data: creditResult, error: creditError } = await supabase.rpc('credit_investment_recharge', { p_id: reference });
+  const { data: creditResult, error: creditError } = await supabase.rpc('credit_investment_recharge', { p_id: orderId });
 
   if (creditError) {
     console.error('Credit failed:', creditError.message);
     return res.status(500).json({ ok: false, error: 'Could not credit balance' });
   }
 
-  console.log('Recharge credited via function:', { reference, result: creditResult });
+  console.log('Recharge credited via function:', { orderId, result: creditResult });
 
-  await supabase.from('pesajet_transactions').update({ status: 'completed' }).eq('order_id', reference);
-  await supabase.from('recharge_orders').update({ status: 'completed' }).eq('id', reference);
+  await supabase.from('pesajet_transactions').update({ status: 'completed' }).eq('order_id', orderId);
+  await supabase.from('recharge_orders').update({ status: 'completed' }).eq('id', orderId);
 
   return res.status(200).json({ ok: true, message: 'Recharge processed' });
-}
+      }
