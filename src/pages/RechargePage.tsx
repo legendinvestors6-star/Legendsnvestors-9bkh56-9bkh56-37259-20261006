@@ -47,8 +47,9 @@ function normalizeStatus(value: unknown): string {
 function isSuccessfulStatus(status: string): boolean {
   return ['completed', 'approved', 'success', 'successful', 'paid', 'submitted'].includes(status);
 }
+// FIXED: timeout / timed_out / expired now count as failed - stops polling instead of waiting 120s
 function isFailedStatus(status: string): boolean {
-  return ['rejected', 'failed', 'cancelled', 'canceled'].includes(status);
+  return ['rejected', 'failed', 'cancelled', 'canceled', 'timed_out', 'timeout', 'timedout', 'expired', 'failure'].includes(status);
 }
 
 export default function RechargePage() {
@@ -67,7 +68,6 @@ export default function RechargePage() {
     if (pollTimer.current) { clearTimeout(pollTimer.current); pollTimer.current = null; }
   }, []);
 
-  // FIXED: Read from platform_users (your real balance table)
   const refreshBalance = useCallback(async (userId: string) => {
     const { data, error } = await supabase.from('platform_users').select('balance, wallet_balance, cumulative_income, total_earnings').eq('id', userId).maybeSingle();
     if (error || !data) return;
@@ -88,7 +88,6 @@ export default function RechargePage() {
     } catch {}
   }, []);
 
-  // FIXED: Poll pesajet_transactions + credit via DB function
   const pollOrderStatus = useCallback(async (id: string, userId: string, reference: string) => {
     pollAttempts.current += 1;
     if (pollAttempts.current > MAX_POLL_ATTEMPTS) {
@@ -97,7 +96,6 @@ export default function RechargePage() {
       return;
     }
     try {
-      // 1. Try pesajet_transactions first - this is where PesaJet writes
       let tx: any = null;
       const queries = [
         { col: 'transaction_id', val: reference },
@@ -112,7 +110,12 @@ export default function RechargePage() {
         const res = await supabase.from('pesajet_transactions').select('*').eq(q.col, q.val).maybeSingle();
         if (res.data) { tx = res.data; break; }
       }
-      // Fallback: latest pending for this user
+      // FIXED: Fallback - check investment_packages too, not just pesajet_transactions
+      // This catches timeout/failed that webhook wrote to investment_packages
+      if (!tx) {
+        const { data: pkg } = await supabase.from('investment_packages').select('*').eq('id', reference).maybeSingle();
+        if (pkg) tx = { ...pkg, transaction_id: pkg.pesajet_id || reference, order_id: reference };
+      }
       if (!tx) {
         const fallback = await supabase.from('pesajet_transactions').select('*').eq('user_id', userId).order('created_at', { ascending: false }).limit(1).maybeSingle();
         if (fallback.data) tx = fallback.data;
@@ -122,7 +125,6 @@ export default function RechargePage() {
         const orderStatus = normalizeStatus(tx.status);
         console.log('POLL - tx:', tx.transaction_id, 'status:', orderStatus, 'credited:', tx.credited);
         if (isSuccessfulStatus(orderStatus)) {
-          // 2. CREDIT - this was missing before, this adds balance + cumulative + records
           const { data: credit } = await supabase.rpc('credit_pesajet_transaction', {
             p_transaction_id: tx.transaction_id || tx.pesajet_id || tx.order_id || reference,
           });
@@ -133,8 +135,16 @@ export default function RechargePage() {
           toast.success(`Payment confirmed. +UGX ${Number(tx.amount).toLocaleString()} added`);
           return;
         }
+        // FIXED: timeout now shows as failed immediately with clear message
         if (isFailedStatus(orderStatus)) {
-          stopPolling(); setStatus('failed'); toast.error('Payment was not completed.'); return;
+          stopPolling();
+          setStatus('failed');
+          if (['timed_out', 'timeout', 'timedout', 'expired'].includes(orderStatus)) {
+            toast.error('Prompt timed out. Please try again and enter your PIN quickly (within 30 seconds).');
+          } else {
+            toast.error('Payment was not completed.');
+          }
+          return;
         }
       }
     } catch (e) { console.error(e); }
@@ -195,6 +205,10 @@ export default function RechargePage() {
         body: JSON.stringify({ amount: rechargeAmount, phone: cleanPhone, phone_number: cleanPhone, provider, reference: newOrderId, user_id: userId }),
       });
       const result = await response.json().catch(() => null);
+      // FIXED: Show real 404 error if backend file is missing - don't silently poll forever
+      if (response.status === 404) {
+        throw new Error('Payment API not found (404). Check api/pesajet/create-payment.js exists on Vercel.');
+      }
       if (!response.ok || result?.success !== true) {
         if (result?.reference === newOrderId || result?.order_id === newOrderId) {
           setStatus('verifying'); toast.info('Checking order status before retrying.');
@@ -300,4 +314,4 @@ export default function RechargePage() {
       <div className="h-8" />
     </div>
   );
-                          }
+    }
