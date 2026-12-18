@@ -6,9 +6,9 @@ interface Props {
 }
 
 const messages = [
-  '1. Registration Reward: 9000 UGX',
+  '1. Registration Reward: 6000 UGX',
   '2. Daily Check-in Reward: 300 UGX',
-  '3. Daily return rate of 27%-45%, recover all funds in 2-3 days and continue to profit.',
+  '3. Daily return rate of 15%-45%, recover all funds in 2-3 days and continue to profit.',
   '4. Invite others to invest and immediately receive a cash reward equal to 40% of their investment amount.',
   '5. Product earnings are automatically credited to your account every 24 hours and can be withdrawn at any time.',
   '6. Legend will be launched in Uganda on December 2026.',
