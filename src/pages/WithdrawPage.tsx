@@ -5,7 +5,7 @@ import { toast } from 'sonner';
 import { supabase } from '@/lib/supabase';
 
 const formatUGX = (n: number) => `UGX ${Number(n || 0).toLocaleString()}`;
-const MIN_WITHDRAWAL = 9000;
+const MIN_WITHDRAWAL = 6000;
 const WITHDRAWAL_FEE_RATE = 0.16;
 
 function getCurrentUserId(): string | null {
