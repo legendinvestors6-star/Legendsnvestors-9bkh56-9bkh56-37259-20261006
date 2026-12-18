@@ -110,7 +110,7 @@ export default function InvitePage() {
   const shareTelegram = () => { window.open(TELEGRAM_LINK, '_blank'); };
 
   const levels = [
-    { level: 1, label: 'Level 1', members: level1.length, investors: investors.level1, rate: '27%', commission: commissions.level1, color: '#c9a84c', desc: 'Direct referral - when they BUY a product' },
+    { level: 1, label: 'Level 1', members: level1.length, investors: investors.level1, rate: '15%', commission: commissions.level1, color: '#c9a84c', desc: 'Direct referral - when they BUY a product' },
     { level: 2, label: 'Level 2', members: level2.length, investors: investors.level2, rate: '2%', commission: commissions.level2, color: '#a78234', desc: "Your Level 1's referrals who buy" },
     { level: 3, label: 'Level 3', members: level3.length, investors: investors.level3, rate: '1%', commission: commissions.level3, color: '#7c6128', desc: "Your Level 2's referrals who buy" },
   ];
@@ -133,7 +133,7 @@ export default function InvitePage() {
         <p className="text-[#c9a84c] font-semibold text-sm mb-3">Earn up to <span className="text-xl font-black">27%</span> commission <span className="text-gray-400 text-xs">when they buy a product</span></p>
         <div className="grid grid-cols-3 gap-2">
           {[
-            { label: 'Registration Bonus', value: 'UGX 9K' },
+            { label: 'Registration Bonus', value: 'UGX 6K' },
             { label: 'Your Code', value: referralCode || 'N/A' },
             { label: 'Total Commission', value: formatUGX(commissions.total) },
           ].map((item) => (
