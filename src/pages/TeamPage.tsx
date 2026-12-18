@@ -106,7 +106,7 @@ export default function TeamPage() {
           if (m.member_phone) levelByPhone.set(String(m.member_phone), Number(m.level));
         });
 
-        const RATES: Record<number, number> = { 1: 0.27, 2: 0.02, 3: 0.01 };
+        const RATES: Record<number, number> = { 1: 0.15, 2: 0.02, 3: 0.01 };
         let buyL1 = 0, buyL2 = 0, buyL3 = 0;
         const perMember: Record<string, number> = {};
         uniqueProds.forEach((p: any) => {
@@ -124,7 +124,7 @@ export default function TeamPage() {
         setTeamProductSales(buyL1 + buyL2 + buyL3);
         setMemberCommission(perMember);
         setCommissions({
-          level1: Math.floor(buyL1 * 0.27),
+          level1: Math.floor(buyL1 * 0.15),
           level2: Math.floor(buyL2 * 0.02),
           level3: Math.floor(buyL3 * 0.01),
         });
@@ -157,7 +157,7 @@ export default function TeamPage() {
   };
 
   const levels = [
-    { level: 1, members: level1.length, rate: '27%', commission: commissions.level1 },
+    { level: 1, members: level1.length, rate: '15%', commission: commissions.level1 },
     { level: 2, members: level2.length, rate: '2%', commission: commissions.level2 },
     { level: 3, members: level3.length, rate: '1%', commission: commissions.level3 },
   ];
