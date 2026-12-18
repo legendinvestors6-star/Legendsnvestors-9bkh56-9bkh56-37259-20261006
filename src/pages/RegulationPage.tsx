@@ -84,7 +84,7 @@ export default function RegulationPage() {
       <p className="text-center text-[#c9a84c] font-semibold text-sm mt-4 px-4">Legend One BMW — More Than a Product, It's a Future!</p>
 
       <div className="px-4 mt-4 mb-6 space-y-2 text-sm text-gray-500 leading-relaxed">
-        <p>When a friend you invite registers with your link <strong className="text-white">AND buys a product</strong>, you will receive a cash reward equal to <strong className="text-[#c9a84c]">27%</strong> of their product price.</p>
+        <p>When a friend you invite registers with your link <strong className="text-white">AND buys a product</strong>, you will receive a cash reward equal to <strong className="text-[#c9a84c]">15%</strong> of their product price.</p>
         <p>Register only / deposit only = <strong className="text-white">NO commission</strong>. Your friend must buy a product.</p>
         <p>When a Level 2 team member buys a product, you will receive a <strong className="text-[#c9a84c]">2%</strong> cash reward.</p>
         <p>When a Level 3 team member buys a product, you will receive a <strong className="text-[#c9a84c]">1%</strong> cash reward.</p>
